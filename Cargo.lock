@@ -8102,10 +8102,13 @@ dependencies = [
  "serde_json",
  "tempfile",
  "termstate",
+ "termvideo",
+ "testwait",
  "thiserror 2.0.21",
  "tokio",
  "toml 0.8.23",
  "unicode-width",
+ "which",
 ]
 
 [[package]]
@@ -8138,6 +8141,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "nle-example-renderer"
+version = "0.1.0"
+dependencies = [
+ "nle-plugin-guest",
+]
+
+[[package]]
 name = "nle-example-span-filter"
 version = "0.1.0"
 dependencies = [
@@ -8155,13 +8165,17 @@ dependencies = [
 name = "nle-plugins"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "bytes",
  "childenv",
  "dirs",
+ "gitscratch",
  "semver",
  "serde",
  "serde_json",
  "tempfile",
+ "termstate",
+ "termvideo",
  "thiserror 2.0.21",
  "tokio",
  "unicode-width",

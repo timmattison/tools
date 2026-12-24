@@ -1,7 +1,7 @@
 //! The report that `beta export video` writes to its stdout while it runs.
 //!
-//! A person reads text. A program, for example the `nle` editor, asks for JSON
-//! with `--progress json`, and thus it does not depend on the words of the text.
+//! A person reads text. A program that shows the progress asks for JSON with
+//! `--progress json`, and thus it does not depend on the words of the text.
 //! The README of `beta` gives the JSON form.
 
 use clap::ValueEnum;

@@ -162,7 +162,8 @@ impl CallFailure {
     /// The next step after a failed call of a plugin of the type `plugin_type`. A
     /// text that is not empty starts with one space. An answered error has none,
     /// because the plugin writes its own step. A shorter range is a step only for
-    /// a filter, because an analyzer reads the whole timeline.
+    /// a filter, because an analyzer reads the whole timeline, and a renderer
+    /// draws on each frame.
     fn call_step(&self, plugin_type: PluginType) -> &'static str {
         let has_range = plugin_type.is_filter();
         match self {
@@ -174,6 +175,10 @@ impl CallFailure {
             Self::Fuel { .. } if has_range => {
                 " It has a loop that does not end, or its region is too large. Apply it to a \
                  shorter range, or tell the author of the plugin."
+            }
+            Self::Fuel { .. } if plugin_type == PluginType::Renderer => {
+                " It has a loop that does not end, or the frame is too large for it. Increase \
+                 this limit of the plugins, or tell the author of the plugin."
             }
             Self::Fuel { .. } => {
                 " It has a loop that does not end, or the recording is too long for it. Increase \
@@ -235,12 +240,6 @@ pub enum CallError {
 /// after the name of the plugin.
 #[derive(Debug, thiserror::Error)]
 pub enum LoadProblem {
-    /// The editor has no host for the type of the plugin yet.
-    #[error(
-        "it has the type `{0}`, and this editor runs only filters and analyzers. Update the \
-        editor."
-    )]
-    Type(PluginType),
     /// The file of the component cannot be read.
     #[error("cannot read {}: {source}. Make sure that you can read the file.", path.display())]
     Read {
@@ -288,9 +287,9 @@ pub enum LoadProblem {
     /// The component imports something that the host does not give, or it
     /// imports it with another type.
     #[error(
-        "{0}. A plugin can import only `nle:plugin/log` and WASI 0.2, with the types of their WIT \
-         files. Build it without each other import, and with the WIT files of version {version} of \
-         `nle:plugin`.",
+        "{0}. A plugin can import only `nle:plugin/log`, `nle:plugin/canvas`, and WASI 0.2, with \
+         the types of their WIT files. Build it without each other import, and with the WIT files \
+         of version {version} of `nle:plugin`.",
         version = crate::API_VERSION
     )]
     Import(String),

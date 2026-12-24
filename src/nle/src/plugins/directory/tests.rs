@@ -6,12 +6,14 @@ use std::fs;
 use tempfile::TempDir;
 
 use super::super::fixtures::{
-    host, install_conformance_analyzer_in, install_in, ANALYZER, CONFORMANCE, EVENT_FORM,
-    IN_PLACE_FORM, SPAN_FORM,
+    host, install_conformance_analyzer_in, install_conformance_as, install_in, ANALYZER,
+    CONFORMANCE, EVENT_FORM, IN_PLACE_FORM, RENDERER, SPAN_FORM,
 };
 use super::*;
+use crate::error::NleError;
 use crate::types::{
-    AppliedAnalyzer, AppliedFilter, Event, EventType, FilterOptions, FilterRegion, Seconds,
+    AppliedAnalyzer, AppliedFilter, AppliedRenderer, Event, EventType, FilterOptions, FilterRegion,
+    Seconds,
 };
 
 /// A plugins directory, with one folder for each pair of a folder name and an
@@ -162,6 +164,48 @@ fn an_analyzer_registers_under_its_kind_and_is_no_filter() {
 }
 
 #[test]
+fn a_renderer_registers_under_its_kind_and_is_no_filter_and_no_analyzer() {
+    let directory = directory(&[("bar", RENDERER), ("pauses", ANALYZER)]);
+    install_conformance_as("renderer", &directory.path().join("probe"));
+    let plugins = load_all(&directory);
+    assert_eq!(
+        names(&plugins),
+        ["caption-bar", "find-pauses", "conformance"]
+    );
+
+    assert!(!plugins
+        .registry()
+        .kinds()
+        .any(|kind| kind.as_str().contains(':')));
+    let applied = |name: &str| AppliedAnalyzer {
+        kind: FilterKind::new(format!("plugin:{name}")),
+        options: FilterOptions::new(),
+    };
+    let outcomes = plugins
+        .analyzers()
+        .run(&[], &[applied("caption-bar"), applied("find-pauses")]);
+    assert!(outcomes[0].is_err(), "{outcomes:?}");
+    assert!(outcomes[1].is_ok(), "{outcomes:?}");
+
+    let renderers = plugins.renderers();
+    let prepare = |name: &str| {
+        renderers.prepare(&[AppliedRenderer {
+            kind: FilterKind::new(format!("plugin:{name}")),
+            options: FilterOptions::new(),
+        }])
+    };
+    assert!(prepare("caption-bar").is_ok());
+    assert!(prepare("conformance").is_ok());
+    let Err(NleError::RenderError(reason)) = prepare("find-pauses") else {
+        panic!("an analyzer is no renderer");
+    };
+    assert!(
+        reason.contains("no renderer plugin `find-pauses`"),
+        "{reason}"
+    );
+}
+
+#[test]
 fn a_plugin_never_takes_the_place_of_a_built_in_filter() {
     let built_in = crate::filters::registry();
     for kind in built_in.kinds() {
@@ -212,7 +256,7 @@ fn a_folder_that_fails_keeps_its_reason_and_does_not_stop_the_others() {
         ("component", "is not a usable WASM component"),
         ("empty", "Make sure that the plugin folder holds"),
         ("no-component", "Put the component at that path"),
-        ("renderer", "the type `renderer`"),
+        ("renderer", "is not a usable WASM component"),
         ("typo", "`nam`"),
     ];
     assert_eq!(failures.len(), expected.len(), "{failures:?}");

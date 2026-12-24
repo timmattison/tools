@@ -73,7 +73,7 @@ fn analyzers_root() -> Element {
         if plugins.is_loading() {
             p { {LOADING} }
         }
-        PreviewPane { rendered, transport, theme }
+        PreviewPane { loaded, rendered, transport, theme }
         Timeline { loaded, rendered, analyses, transport, view, selection, pause_tool, banner }
         AnalyzersPanel {
             loaded,

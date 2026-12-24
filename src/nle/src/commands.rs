@@ -1,11 +1,9 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-use tokio::io::AsyncBufReadExt;
-
 use crate::error::NleError;
-use crate::export::{output_path_text, parse_progress_line, ExportProgress};
-use crate::types::{ExportFormat, ExportOptions, LoadedRecording, Recording, RecordingMetadata};
+use crate::export::output_path_text;
+use crate::types::{ExportOptions, LoadedRecording, Recording, RecordingMetadata};
 
 /// Run blocking file work on the blocking pool of the tokio runtime that the
 /// caller runs on (dioxus-desktop starts a multi-thread tokio runtime), so that
@@ -58,7 +56,7 @@ fn load_recording_from(path: &str) -> Result<LoadedRecording, NleError> {
 /// File name endings that a saved recording may have.
 const RECORDING_ENDINGS: &[&str] = &[".json", ".json.gz"];
 /// File name endings that a video export may have.
-const VIDEO_ENDINGS: &[&str] = &[".mp4", ".gif"];
+pub(crate) const VIDEO_ENDINGS: &[&str] = &[".mp4", ".gif"];
 /// File name endings that a web export may have.
 const WEB_ENDINGS: &[&str] = &[".html"];
 /// The file name ending of a gzip recording.
@@ -129,7 +127,7 @@ fn follow_links(path: &Path, to_error: fn(String) -> NleError) -> Result<PathBuf
 /// exist. Otherwise it returns the canonical parent directory joined with the
 /// file name. It does not confine the path: a `..` or a symbolic link in the
 /// parent resolves to wherever it points. Each error goes through `to_error`.
-fn resolve_output_path(
+pub(crate) fn resolve_output_path(
     path: &str,
     endings: &[&str],
     to_error: fn(String) -> NleError,
@@ -251,86 +249,24 @@ fn validate_export_input(input_path: &str) -> Result<PathBuf, NleError> {
     })
 }
 
-/// Build the arguments that all `beta export` runs share: the subcommand,
-/// the canonical input path, and the resolved output path.
-/// The output file name must end in one of `output_endings`. If the output
-/// path is a symbolic link, `beta` gets the file at the end of the link, and
-/// that file name must have the same ending as the output path. `beta` takes
-/// the resolved output path as text, thus that path must be valid UTF-8.
-fn base_export_args(
-    subcommand: &str,
-    input_path: &str,
-    output_path: &str,
-    output_endings: &[&str],
-) -> Result<Vec<String>, NleError> {
-    let canonical_input = validate_export_input(input_path)?;
-    let resolved_output = resolve_output_path(output_path, output_endings, NleError::ExportError)?;
-    Ok(vec![
-        "export".to_string(),
-        subcommand.to_string(),
-        canonical_input.to_string_lossy().to_string(),
-        "--output".to_string(),
-        output_path_text(&resolved_output)?.to_owned(),
-    ])
-}
-
-/// Build the full `beta` argument list for a video export.
-/// It fails if the format is not Video, the input file is missing, the output
-/// file name does not end in `.mp4` or `.gif`, the file that it links to does
-/// not have the same ending, the resolved output path is not valid UTF-8, or
-/// the output directory does not exist.
-pub(crate) fn video_export_args(options: &ExportOptions) -> Result<Vec<String>, NleError> {
-    if !matches!(options.format, ExportFormat::Video) {
-        return Err(NleError::ExportError(
-            "export_video requires Video format".into(),
-        ));
-    }
-
-    let mut args = base_export_args(
-        "video",
-        &options.input_path,
-        &options.output_path,
-        VIDEO_ENDINGS,
-    )?;
-    if let Some(theme) = &options.theme {
-        args.push("--theme".to_string());
-        args.push(theme.clone());
-    }
-    if let Some(fps) = options.fps {
-        args.push("--fps".to_string());
-        args.push(fps.to_string());
-    }
-    if let Some(resolution) = &options.resolution {
-        args.push("--resolution".to_string());
-        args.push(resolution.clone());
-    }
-    if options.optimize_web.unwrap_or(false) {
-        args.push("--optimize-web".to_string());
-    }
-    // `read_progress` reads the report in this form.
-    args.push("--progress".to_string());
-    args.push("json".to_string());
-    Ok(args)
-}
-
-/// Build the full `beta` argument list for a web export.
-/// It fails if the format is not Web, the input file is missing, or the
-/// output file name, or the file that it links to, does not end in `.html`, or
-/// the resolved output path is not valid UTF-8, or the output directory does
-/// not exist.
+/// Build the full `beta` argument list for a web export: the subcommand, the
+/// canonical input path, the resolved output path, and the options.
+///
+/// It fails if the input file is missing, or the output file name, or the file
+/// that it links to, does not end in `.html`, or the resolved output path is not
+/// valid UTF-8, or the output directory does not exist. If the output path is a
+/// symbolic link, `beta` gets the file at the end of the link. `beta` takes the
+/// resolved output path as text, thus that path must be valid UTF-8.
 pub(crate) fn web_export_args(options: &ExportOptions) -> Result<Vec<String>, NleError> {
-    if !matches!(options.format, ExportFormat::Web) {
-        return Err(NleError::ExportError(
-            "export_web requires Web format".into(),
-        ));
-    }
-
-    let mut args = base_export_args(
-        "web",
-        &options.input_path,
-        &options.output_path,
-        WEB_ENDINGS,
-    )?;
+    let input = validate_export_input(&options.input_path)?;
+    let output = resolve_output_path(&options.output_path, WEB_ENDINGS, NleError::ExportError)?;
+    let mut args = vec![
+        "export".to_string(),
+        "web".to_string(),
+        input.to_string_lossy().to_string(),
+        "--output".to_string(),
+        output_path_text(&output)?.to_owned(),
+    ];
     if let Some(theme) = &options.theme {
         args.push("--theme".to_string());
         args.push(theme.clone());
@@ -341,21 +277,49 @@ pub(crate) fn web_export_args(options: &ExportOptions) -> Result<Vec<String>, Nl
     Ok(args)
 }
 
-/// Directories where Homebrew puts binaries such as `ffmpeg`, which `beta`
-/// runs. A macOS app that starts from Finder or the Dock does not have them
-/// on its PATH.
+/// What an export takes from the machine that it runs on. A test gives a value of
+/// its own, thus it does not depend on the programs and the fonts of the machine.
+pub(crate) struct Machine {
+    /// The variables of the environment.
+    pub(crate) var: Box<dyn Fn(&'static str) -> Option<OsString> + Send + Sync>,
+    /// The font file of the text of a video. `None` takes the fonts of the system.
+    pub(crate) font: Option<PathBuf>,
+}
+
+impl Machine {
+    /// The machine of the user: the environment of this process, and the fonts
+    /// of the system.
+    pub(crate) fn of_the_user() -> Self {
+        Self::with_vars(std::env::var_os)
+    }
+
+    /// A machine with the variables of the environment from `var`, and the fonts
+    /// of the system.
+    pub(crate) fn with_vars(
+        var: impl Fn(&'static str) -> Option<OsString> + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            var: Box::new(var),
+            font: None,
+        }
+    }
+}
+
+/// Directories where Homebrew puts binaries such as `ffmpeg`, which a video
+/// export runs. A macOS app that starts from Finder or the Dock does not have
+/// them on its PATH.
 const HOMEBREW_BIN_DIRS: &[&str] = &["/opt/homebrew/bin", "/usr/local/bin"];
 
 /// The environment variable that lists the directories where a program is
 /// found.
 const PATH_VAR: &str = "PATH";
 
-/// Build the PATH for the `beta` child from the variables that `var` gives
-/// (`std::env::var_os` in the app): each entry of `PATH` in its order, then
-/// `$CARGO_HOME/bin`, `$HOME/.cargo/bin`, and `HOMEBREW_BIN_DIRS`.
-/// It adds no directory that is already an entry. It returns `None` when
-/// `std::env::join_paths` fails, and the child then keeps the PATH of the app.
-fn beta_path_env(var: impl Fn(&'static str) -> Option<OsString>) -> Option<OsString> {
+/// Build the PATH where an export finds `beta` and `ffmpeg`, from the variables
+/// that `var` gives (`std::env::var_os` in the app): each entry of `PATH` in its
+/// order, then `$CARGO_HOME/bin`, `$HOME/.cargo/bin`, and `HOMEBREW_BIN_DIRS`.
+/// It adds no directory that is already an entry. When `std::env::join_paths`
+/// fails, it returns the `PATH` of `var` with no change.
+pub(crate) fn program_path(var: impl Fn(&'static str) -> Option<OsString>) -> Option<OsString> {
     let mut entries: Vec<PathBuf> = var(PATH_VAR)
         .map(|p| std::env::split_paths(&p).collect())
         .unwrap_or_default();
@@ -369,12 +333,12 @@ fn beta_path_env(var: impl Fn(&'static str) -> Option<OsString>) -> Option<OsStr
             entries.push(extra);
         }
     }
-    std::env::join_paths(entries).ok()
+    std::env::join_paths(entries).ok().or_else(|| var(PATH_VAR))
 }
 
-/// Build the `beta` command with `args`. Its PATH is the one that
-/// `beta_path_env` builds from `var`. When `beta_path_env` gives `None`, the
-/// command keeps the PATH of the app. The command sheds the inherited `GIT_`
+/// Build the `beta` command with `args`. Its PATH is the one that `program_path`
+/// builds from `var`. When `program_path` gives `None`, the command keeps the PATH
+/// of the app. The command sheds the inherited `GIT_`
 /// variables, because `childenv::command` builds it. The child gets `/dev/null`
 /// as its stdin, so it never reads the terminal of the app.
 fn beta_command(
@@ -384,33 +348,10 @@ fn beta_command(
     let mut command = childenv::command("beta");
     command.args(args);
     command.stdin(std::process::Stdio::null());
-    if let Some(path) = beta_path_env(var) {
+    if let Some(path) = program_path(var) {
         command.env(PATH_VAR, path);
     }
     command
-}
-
-/// Read the stdout of `beta` line by line, as it arrives, and give each line
-/// that is a frame report to `on_progress`.
-///
-/// A line is the bytes up to a `\n`. A byte that is not UTF-8 becomes a
-/// replacement character, and it does not stop the read.
-async fn read_progress(
-    stdout: impl tokio::io::AsyncBufRead + Unpin,
-    mut on_progress: impl FnMut(ExportProgress),
-) -> Result<(), NleError> {
-    let mut lines = stdout.split(b'\n');
-    while let Some(line) = lines.next_segment().await.map_err(read_error)? {
-        if let Some(progress) = parse_progress_line(&String::from_utf8_lossy(&line)) {
-            on_progress(progress);
-        }
-    }
-    Ok(())
-}
-
-/// The export error for a failed read of a stream of `beta`.
-fn read_error(error: std::io::Error) -> NleError {
-    NleError::ExportError(format!("Failed to read the output of beta: {error}"))
 }
 
 /// The exit status of `beta` when it refuses its command line. `clap` sets it.
@@ -421,18 +362,15 @@ const BETA_USAGE_ERROR: i32 = 2;
 /// holds its stderr. When `beta` refuses its command line, the last line of the
 /// error is the command that installs the newest `beta`.
 ///
-/// `beta` runs with its stdout and stderr piped. The stdout is read line by
-/// line while `beta` runs, and each frame report goes to `on_progress` at
-/// once. The stderr is read in full at the same time, so a full pipe never
-/// stops `beta`. The child is killed when the future is dropped.
+/// The stderr is read in full while `beta` runs, so a full pipe never stops
+/// `beta`. The child is killed when the future is dropped.
 pub(crate) async fn run_beta(
     args: &[String],
     output_path: &str,
     var: impl Fn(&'static str) -> Option<OsString>,
-    on_progress: impl FnMut(ExportProgress) + Send,
 ) -> Result<String, NleError> {
-    let mut child = tokio::process::Command::from(beta_command(args, var))
-        .stdout(std::process::Stdio::piped())
+    let output = tokio::process::Command::from(beta_command(args, var))
+        .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::piped())
         .kill_on_drop(true)
         .spawn()
@@ -440,39 +378,17 @@ pub(crate) async fn run_beta(
             NleError::ExportError(format!(
                 "Failed to run beta CLI (is it on PATH or in ~/.cargo/bin?): {e}"
             ))
-        })?;
-    let stdout = child
-        .stdout
-        .take()
-        .ok_or_else(|| NleError::ExportError("beta gave no stdout".into()))?;
-    let mut stderr = child
-        .stderr
-        .take()
-        .ok_or_else(|| NleError::ExportError("beta gave no stderr".into()))?;
+        })?
+        .wait_with_output()
+        .await
+        .map_err(|e| NleError::ExportError(format!("Failed to wait for beta: {e}")))?;
 
-    let read_stderr = async {
-        let mut bytes = Vec::new();
-        tokio::io::AsyncReadExt::read_to_end(&mut stderr, &mut bytes)
-            .await
-            .map_err(read_error)?;
-        Ok::<_, NleError>(bytes)
-    };
-    let (progress_result, stderr_result, status) = tokio::join!(
-        read_progress(tokio::io::BufReader::new(stdout), on_progress),
-        read_stderr,
-        child.wait()
-    );
-    progress_result?;
-    let stderr = stderr_result?;
-    let status =
-        status.map_err(|e| NleError::ExportError(format!("Failed to wait for beta: {e}")))?;
-
-    if status.success() {
+    if output.status.success() {
         return Ok(output_path.to_string());
     }
-    let stderr = String::from_utf8_lossy(&stderr);
+    let stderr = String::from_utf8_lossy(&output.stderr);
     // The editor writes each option itself, thus the user cannot cause this.
-    let next_step = if status.code() == Some(BETA_USAGE_ERROR) {
+    let next_step = if output.status.code() == Some(BETA_USAGE_ERROR) {
         "\nThe installed beta refused an option of this editor, thus it is a different \
          version. To install the newest one, run:\n\
          cargo install --git https://github.com/timmattison/tools beta"
@@ -484,26 +400,15 @@ pub(crate) async fn run_beta(
     )))
 }
 
-/// Export a recording to video format by shelling out to the beta CLI.
-///
-/// # Errors
-/// Returns `NleError::FileNotFound` when the input is missing, and
-/// `NleError::ExportError` when the format is not Video, the output path is
-/// refused, `beta` cannot start, or `beta` fails.
-pub async fn export_video(options: ExportOptions) -> Result<String, NleError> {
-    let args = video_export_args(&options)?;
-    run_beta(&args, &options.output_path, std::env::var_os, |_| {}).await
-}
-
 /// Export a recording to web (HTML) format by shelling out to the beta CLI.
 ///
 /// # Errors
 /// Returns `NleError::FileNotFound` when the input is missing, and
-/// `NleError::ExportError` when the format is not Web, the output path is
-/// refused, `beta` cannot start, or `beta` fails.
+/// `NleError::ExportError` when the output path is refused, `beta` cannot start,
+/// or `beta` fails.
 pub async fn export_web(options: ExportOptions) -> Result<String, NleError> {
     let args = web_export_args(&options)?;
-    run_beta(&args, &options.output_path, std::env::var_os, |_| {}).await
+    run_beta(&args, &options.output_path, std::env::var_os).await
 }
 
 #[cfg(test)]
