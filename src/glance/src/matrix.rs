@@ -19,7 +19,7 @@
 //! The drawing is pure. [`crate::ddp`] turns the bytes of a frame into packets.
 
 use std::fmt;
-use std::num::NonZeroU16;
+use std::num::{NonZeroU16, NonZeroUsize};
 
 use crate::chart::{self, Appearance, Geometry, Layout};
 use crate::font;
@@ -147,6 +147,13 @@ impl<T> Bands<T> {
         }
     }
 
+    /// The number of columns of each chart of a band, thus the number of samples
+    /// that a band shows. The history of each host must hold that number.
+    #[must_use]
+    pub fn columns(&self) -> NonZeroUsize {
+        COLUMNS.into()
+    }
+
     /// Makes one item from each item, in the same order.
     #[must_use]
     pub fn map<'a, U>(&'a self, make: impl FnMut(&'a T) -> U) -> Bands<U> {
@@ -242,7 +249,6 @@ mod tests {
     use crate::chart::{Layout, Pixmap, Rgba, CRITICAL};
     use crate::cpu::{CpuShare, Ticks};
     use crate::pressure::Pressure;
-    use std::num::NonZeroUsize;
 
     /// The heights of the bands of 1, 2, and 3 hosts.
     const HEIGHTS: [(usize, u32); 3] = [(1, 64), (2, 32), (3, 21)];
