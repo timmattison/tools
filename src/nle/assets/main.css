@@ -39,6 +39,8 @@ body,
   border-bottom: 1px solid #313244;
 }
 
+/* A message can hold line feeds, for example the stderr of beta, and a path
+   has no space for a long stretch. */
 .error-banner {
   grid-column: 1 / -1;
   background: #f38ba8;
@@ -48,6 +50,8 @@ body,
   display: flex;
   align-items: center;
   justify-content: space-between;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .error-dismiss {
@@ -56,6 +60,7 @@ body,
   color: #1e1e2e;
   padding: 2px 8px;
   font-size: 12px;
+  flex-shrink: 0;
 }
 
 .error-dismiss:hover {

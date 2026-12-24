@@ -1165,8 +1165,8 @@ reason.
 
 A video export needs a `beta` that knows the option
 [`--progress json`](../beta/README.md#the-report-for-a-program). If the
-installed `beta` is older, the error banner gives the command that installs the
-newest one.
+installed `beta` is older, the last line of the error banner is the command that
+installs the newest one.
 
 In code, `Editor::export` writes the render of the present state of the
 project, and reports each stage through an `ExportProgress` callback. Its doc
