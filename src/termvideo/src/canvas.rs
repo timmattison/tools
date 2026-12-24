@@ -4,8 +4,8 @@ use std::ops::Range;
 
 use anyhow::{ensure, Result};
 use image::{GrayImage, Luma, Rgb, RgbImage};
-use unicode_width::UnicodeWidthStr;
 
+use crate::annotation::columns_of;
 use crate::layout::{CELL_WIDTH, TEXT_SIZE};
 use crate::text::draw_line;
 use crate::video::FontManager;
@@ -106,8 +106,9 @@ fn length_of(side: &Range<u32>) -> u32 {
 }
 
 /// An area that holds each pixel of the line `text` at `(x, y)`. `size` is the
-/// size of the text. A glyph can leave the columns of its character, thus the
-/// area has a margin of `size` on each side.
+/// size of the text. The columns are the sum of the columns of each character, as
+/// in [`draw_line`]. A glyph can leave the columns of its character, thus the area
+/// has a margin of `size` on each side.
 #[expect(
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
@@ -118,7 +119,7 @@ fn line_area(x: i32, y: i32, text: &str, column_width: f64, size: f64) -> Area {
     Area {
         x: x.saturating_sub(margin as i32),
         y: y.saturating_sub(margin as i32),
-        width: (text.width() as f64 * column_width + 2.0 * margin).ceil() as u32,
+        width: (columns_of(text) as f64 * column_width + 2.0 * margin).ceil() as u32,
         height: (3.0 * margin) as u32,
     }
 }
