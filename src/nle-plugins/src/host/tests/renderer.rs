@@ -13,8 +13,9 @@ use crate::{PreparedRenderer, RendererPlugin};
 /// The text that the terminal of the frame shows: two columns and one row.
 const SCREEN: &str = "\x1b[1;4ma\x1b[0;38;2;7;8;9m日";
 
-/// A renderer plugin whose function has the body `body`. The parameter
-/// `$parameters` is the address of the parameters of `render`:
+/// A renderer plugin whose function has the body `body`, and then answers no
+/// error. The parameter `$parameters` is the address of the parameters of
+/// `render`:
 ///
 /// | Offset | Value |
 /// | --- | --- |
@@ -33,6 +34,8 @@ fn renderer(body: &str) -> Fixture {
                 (func $fill (param i32 i32 i32 i32 i32 i32 i32 i32 i32)))
             (import "nle:plugin/canvas@{API_VERSION}" "[method]frame.read-pixels"
                 (func $read (param i32 i32 i32 i32 i32 i32)))
+            (import "nle:plugin/canvas@{API_VERSION}" "[resource-drop]frame"
+                (func $drop (param i32)))
             (memory (export "memory") 1)
             (global $next (mut i32) (i32.const 1024))
             (func (export "cabi_realloc") (param i32 i32 i32 i32) (result i32)
@@ -45,7 +48,9 @@ fn renderer(body: &str) -> Fixture {
                 (i32.trunc_f64_s (f64.load (local.get $address))))
             (func (export "nle:plugin/renderer@{API_VERSION}#render")
                 (param $parameters i32) (result i32)
-                {body}))"#
+                {body}
+                (call $drop (i32.load offset=28 (local.get $parameters)))
+                i32.const 0))"#
     );
     let component = component(&WIT.concat(), "renderer-plugin", &module);
     Fixture::new("renderer", &component)
@@ -184,8 +189,7 @@ fn a_renderer_gets_the_frame_and_its_context_and_draws() {
                 (i32.load offset=84 (local.get $parameters))
                 (i32.trunc_f64_s
                     (f64.mul (f64.load offset=32 (local.get $parameters)) (f64.const 10)))
-                (i32.const 255))
-            i32.const 0",
+                (i32.const 255))",
         ),
         LIMITS,
     );
@@ -206,8 +210,10 @@ fn a_renderer_gets_the_frame_and_its_context_and_draws() {
     .expect("the plugin draws");
 
     assert!(cell
-        .chunks_exact(4)
-        .all(|pixel| pixel == [b'a', 1, 25, 255]));
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .all(|pixel| *pixel == [b'a', 1, 25, 255]));
     assert!(rest, "a different pixel changed");
 }
 
@@ -220,8 +226,7 @@ fn a_read_of_an_area_past_the_memory_limit_fails_the_call() {
             &format!(
                 "(call $read (i32.load offset=28 (local.get $parameters))
                     (i32.const 0) (i32.const 0) (i32.const {size}) (i32.const {size})
-                    (i32.const 512))
-                i32.const 0"
+                    (i32.const 512))"
             ),
             LIMITS,
         );
@@ -252,7 +257,7 @@ fn a_failed_call_of_a_renderer_names_the_plugin_and_no_range() {
 
 #[test]
 fn a_renderer_with_options_that_break_a_rule_does_not_get_a_frame() {
-    let plugin = loaded_renderer(&renderer("i32.const 0"), LIMITS);
+    let plugin = loaded_renderer(&renderer(""), LIMITS);
     let options = serde_json::json!({"日本": 1});
     let error = plugin
         .prepare(options.as_object().expect("an object"))

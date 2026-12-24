@@ -92,14 +92,41 @@ impl From<crate::OptionEntry> for types::OptionEntry {
 
 impl From<&termstate::TerminalState> for TerminalState {
     fn from(terminal: &termstate::TerminalState) -> Self {
-        let _ = terminal;
+        let rgb = |(r, g, b)| Rgb { r, g, b };
+        let grid = terminal.get_grid();
+        let cells = grid.iter().flatten().map(|cell| {
+            let (fg, bg) = terminal.resolve_cell_colors(cell);
+            let styles = [
+                (cell.bold, CellStyle::BOLD),
+                (cell.italic, CellStyle::ITALIC),
+                (cell.underline, CellStyle::UNDERLINE),
+            ];
+            Cell {
+                ch: cell.ch,
+                fg: rgb(fg),
+                bg: rgb(bg),
+                style: styles
+                    .into_iter()
+                    .filter(|(is_on, _)| *is_on)
+                    .fold(CellStyle::empty(), |all, (_, style)| all | style),
+            }
+        });
+        let (column, row) = terminal.get_cursor_position();
         Self {
-            columns: 0,
-            rows: 0,
-            cells: Vec::new(),
-            cursor: None,
+            columns: count(grid.first().map_or(0, Vec::len)),
+            rows: count(grid.len()),
+            cells: cells.collect(),
+            cursor: terminal
+                .is_cursor_visible()
+                .then(|| (count(column), count(row))),
         }
     }
+}
+
+/// A number of columns or of rows for a plugin. A recording holds each one in 16
+/// bits, thus the number always fits.
+fn count(cells: usize) -> u32 {
+    u32::try_from(cells).unwrap_or(u32::MAX)
 }
 
 impl From<termvideo::Grid> for Grid {

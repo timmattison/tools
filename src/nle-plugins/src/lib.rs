@@ -47,6 +47,7 @@
 #![forbid(unsafe_code)]
 
 pub mod abi;
+mod canvas;
 mod error;
 mod fields;
 mod host;

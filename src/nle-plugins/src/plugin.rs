@@ -3,6 +3,7 @@
 
 use serde_json::{Map, Value};
 use termvideo::Canvas;
+use wasmtime::component::Resource;
 use wasmtime::Store;
 
 use crate::abi::analyzer::AnalyzerPluginPre;
@@ -273,8 +274,23 @@ impl PreparedRenderer {
         state: &TerminalState,
         context: &RenderContext,
     ) -> Result<Canvas, CallError> {
-        let _ = (&self.plugin.pre, &self.options, state, context);
-        Ok(canvas)
+        let RendererPlugin { loaded, pre } = &self.plugin;
+        loaded.answer(|store| {
+            let plugin = pre.instantiate(&mut *store)?;
+            let frame = store.data_mut().put_frame(canvas)?;
+            // The plugin borrows the frame, thus the host still owns it after the
+            // call.
+            let borrowed = Resource::new_borrow(frame.rep());
+            let answer = plugin.nle_plugin_renderer().call_render(
+                &mut *store,
+                state,
+                borrowed,
+                context,
+                &self.options,
+            )?;
+            let canvas = store.data_mut().take_frame(frame)?;
+            Ok(answer.map(|()| canvas))
+        })
     }
 
     /// The seconds of input before a frame that the plugin asks for in its
