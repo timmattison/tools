@@ -2,7 +2,9 @@
 //! Tests that run the built `glance` binary.
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-use std::io::{BufRead, BufReader, Read};
+use std::io::{self, BufRead, BufReader, Read};
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+use std::net::UdpSocket;
 use std::process::Output;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 use std::process::Stdio;
@@ -271,21 +273,204 @@ fn a_run_that_needs_the_status_item_on_linux_names_the_modes_that_work() {
         );
         assert!(output.stdout.is_empty(), "{args:?} {output:?}");
         let stderr = glyphs(&output.stderr);
-        for words in ["the status item needs macOS", "--sample", "--stream"] {
+        for words in [
+            "the status item needs macOS",
+            "--sample",
+            "--stream",
+            "--matrix",
+        ] {
             assert!(stderr.contains(words), "{args:?} {words} {stderr}");
         }
     }
 }
 
 #[test]
-fn help_says_that_the_host_of_host_can_be_a_mac_or_a_linux_host() {
+fn an_address_that_is_not_a_place_is_a_usage_error() {
+    assert_usage_error(
+        &["--matrix", ""],
+        "the address of the matrix must not be empty",
+    );
+    // Apart from its flag, the value reaches clap as a flag of its own.
+    assert_usage_error(&["--matrix", "-oops"], "unexpected argument '-o'");
+    assert_usage_error(
+        &["--matrix=-oops"],
+        "the address of the matrix must not start with \"-\", and \"-oops\" does",
+    );
+    assert_usage_error(
+        &["--matrix", "wled.local:http"],
+        "the port of the matrix must be a number from 1 to 65535, and \"http\" is not",
+    );
+}
+
+#[test]
+fn a_matrix_with_a_different_mode_is_a_usage_error() {
+    let modes: [&[&str]; 4] = [
+        &["--sample"],
+        &["--stream"],
+        &["--host", DESTINATION],
+        &["--foreground"],
+    ];
+    for mode in modes {
+        let args = [&["--matrix", "127.0.0.1:1"], mode].concat();
+        assert_usage_error(&args, "cannot be used with");
+    }
+}
+
+/// The flags of the first byte of a DDP packet.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+const DDP_VERSION_1: u8 = 0x40;
+
+/// The flags of the last packet of a frame.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+const DDP_VERSION_1_AND_PUSH: u8 = 0x41;
+
+/// Reads one frame of the matrix from `socket`, as a matrix does. Each packet
+/// must continue the frame where the packet before it ended.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn receive_frame(socket: &UdpSocket) -> io::Result<Vec<u8>> {
+    let mut frame = Vec::new();
+    let mut buffer = [0; 2048];
+    loop {
+        let length = socket.recv(&mut buffer)?;
+        let (header, data) = buffer[..length]
+            .split_first_chunk::<{ glance::ddp::HEADER_BYTES }>()
+            .expect("a packet has a header");
+        let &[flags, _, data_type, output, o0, o1, o2, o3, l0, l1] = header;
+        assert_eq!((data_type, output), (1, 1));
+        let offset = u32::from_be_bytes([o0, o1, o2, o3]);
+        assert_eq!(usize::try_from(offset).unwrap(), frame.len());
+        assert_eq!(usize::from(u16::from_be_bytes([l0, l1])), data.len());
+        frame.extend_from_slice(data);
+        match flags {
+            DDP_VERSION_1 => {}
+            DDP_VERSION_1_AND_PUSH => return Ok(frame),
+            other => panic!("the flags {other:#x}"),
+        }
+    }
+}
+
+/// The first frame is at the start, and it has empty charts, because one sample
+/// needs two readings. The second frame has the first sample.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn a_matrix_gets_one_frame_for_each_interval() {
+    use glance::history::History;
+    use glance::matrix::{Band, Bands, Frame, COLUMNS, PANEL_SIDE};
+
+    let socket = UdpSocket::bind("127.0.0.1:0").expect("a free port");
+    socket
+        .set_read_timeout(Some(testwait::EVENT_BOUND))
+        .expect("a time limit");
+    let address = socket.local_addr().expect("an address").to_string();
+    let mut child = childenv::fixture_command(env!("CARGO_BIN_EXE_glance"))
+        .args(["--matrix", &address, "--interval", "0.25", "--count", "2"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("the glance binary starts");
+    let frames = receive_frame(&socket).and_then(|first| Ok((first, receive_frame(&socket)?)));
+    if frames.is_err() {
+        // The run did not send its frames, so its count does not end it.
+        let _ = child.kill();
+    }
+    let output = child.wait_with_output().expect("the run ends");
+    let (first, second) =
+        frames.unwrap_or_else(|error| panic!("no two frames: {error}: {output:?}"));
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert!(output.stdout.is_empty(), "{output:?}");
+    assert!(output.stderr.is_empty(), "{output:?}");
+
+    let reader = glance::reader::Reader::new();
+    let empty = Frame::draw(&Bands::one(Band {
+        name: reader.host_name().as_str(),
+        history: &History::new(COLUMNS.into()),
+        failed: false,
+    }));
+    assert!(
+        first == empty.rgb(),
+        "the first frame is not two empty charts"
+    );
+
+    // The bottom row of the memory chart. A host uses at least 1% of its
+    // memory, so the newest column has a pixel there, at the right edge.
+    let bottom = |frame: &[u8]| -> Vec<[u8; 3]> {
+        let row = frame.as_chunks().0.chunks(PANEL_SIDE).nth(PANEL_SIDE - 2);
+        row.expect("the row above the frame").to_vec()
+    };
+    assert_eq!(second.len(), first.len());
+    let (first, second) = (bottom(&first), bottom(&second));
+    assert_eq!(first[61], [0; 3], "a column in the first frame");
+    assert_ne!(second[61], [0; 3], "no column in the second frame");
+    assert_eq!(second[60], [0; 3], "two columns in the second frame");
+}
+
+/// A host name that no resolver can resolve. A label has a maximum of 63
+/// characters, so the resolver refuses the name and asks no server.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn unresolvable_host() -> String {
+    format!("{}.invalid", "a".repeat(64))
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn an_address_that_does_not_resolve_stops_the_run_and_says_what_to_do() {
+    let host = unresolvable_host();
+    let output = run(&["--matrix", &host, "--count", "1"]);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(output.stdout.is_empty(), "{output:?}");
+    let stderr = glyphs(&output.stderr);
+    let start = format!("glance: cannot resolve the address {host} of the matrix: ");
+    assert!(stderr.starts_with(&start), "{stderr}");
+    let step = "Make sure that the name is correct, or give the IP address of the matrix.\n";
+    assert!(stderr.ends_with(step), "{stderr}");
+}
+
+/// The kernel refuses a send to the broadcast address from a socket that did not
+/// ask for it, so no packet leaves this host.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn a_failed_send_prints_one_line_and_the_run_continues() {
+    let args = ["--matrix", "255.255.255.255", "--interval", "0.25"];
+    let output = run(&[&args[..], &["--count", "3"]].concat());
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let stderr = glyphs(&output.stderr);
+    assert_eq!(stderr.lines().count(), 1, "{stderr}");
+    let start = "glance: cannot send to the matrix at 255.255.255.255:4048: ";
+    assert!(stderr.starts_with(start), "{stderr}");
+    assert!(
+        stderr.contains("make sure that this host can reach"),
+        "{stderr}"
+    );
+}
+
+/// The words of `glance --help`, with one space between each two words. Thus a
+/// wrap of the help text does not change the result.
+fn help_words() -> String {
     let output = run(&["--help"]);
     assert_eq!(output.status.code(), Some(0), "{output:?}");
-    // One space between each two words, so a wrap of the help text does not
-    // change the result.
-    let words = glyphs(&output.stdout)
+    glyphs(&output.stdout)
         .split_whitespace()
         .collect::<Vec<_>>()
-        .join(" ");
+        .join(" ")
+}
+
+#[test]
+fn help_describes_the_matrix_and_the_platforms_of_each_mode() {
+    let words = help_words();
+    for expected in [
+        "--matrix <ADDRESS>",
+        "WLED LED matrix of 64x64 pixels",
+        "the default port is 4048",
+        "after N lines of --stream, or after N frames of --matrix",
+        "--sample, --stream, and --matrix never stop a status item",
+        "On Linux, only --sample, --stream, and --matrix work",
+    ] {
+        assert!(words.contains(expected), "{expected:?} is not in {words}");
+    }
+}
+
+#[test]
+fn help_says_that_the_host_of_host_can_be_a_mac_or_a_linux_host() {
+    let words = help_words();
     assert!(words.contains("a Mac or a Linux host"), "{words}");
 }

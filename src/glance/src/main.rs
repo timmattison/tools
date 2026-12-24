@@ -21,6 +21,7 @@ use glance::launch::{self, Mode, Settings};
 use glance::reader::Reader;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 use glance::sample::{Reading, Sample};
+use glance::sender::Address;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 use glance::text::{error_json, sample_json};
 
@@ -94,6 +95,10 @@ struct Cli {
         conflicts_with_all = ["stream", "sample"]
     )]
     host: Option<Destination>,
+
+    /// Show the charts of this host on an LED matrix.
+    #[arg(long, value_name = "ADDRESS")]
+    matrix: Option<Address>,
 
     /// The path of glance on the second host. A leading ~/ names the home
     /// directory of the remote user, so put quotes around it.
@@ -385,6 +390,51 @@ mod tests {
             exit_after: NonZeroU32::new(7),
         });
         assert_eq!(cli.remote(), Some(remote));
+    }
+
+    /// Parses `glance` with `arguments`.
+    fn parse(arguments: &[&str]) -> Result<Cli, clap::Error> {
+        Cli::try_parse_from(std::iter::once(&"glance").chain(arguments))
+    }
+
+    #[test]
+    fn a_matrix_with_no_port_gets_the_port_of_ddp() {
+        let cli = parse(&["--matrix", "wled.local"]).unwrap();
+        let address = cli.matrix.expect("an address");
+        assert_eq!((address.host(), address.port()), ("wled.local", 4048));
+        let cli = parse(&["--matrix", "192.0.2.10:5000"]).unwrap();
+        let address = cli.matrix.expect("an address");
+        assert_eq!((address.host(), address.port()), ("192.0.2.10", 5000));
+    }
+
+    #[test]
+    fn a_matrix_cannot_go_with_a_different_mode() {
+        use clap::error::ErrorKind::ArgumentConflict;
+        let modes: [&[&str]; 6] = [
+            &["--sample"],
+            &["--stream"],
+            &["--host", "m1-ts"],
+            &["--foreground"],
+            &["-f"],
+            &["--spawned-copy"],
+        ];
+        for mode in modes {
+            let arguments = [&["--matrix", "wled.local"], mode].concat();
+            let refused = parse(&arguments).err().map(|error| error.kind());
+            assert_eq!(refused, Some(ArgumentConflict), "{mode:?}");
+        }
+    }
+
+    #[test]
+    fn count_needs_a_stream_or_a_matrix() {
+        use clap::error::ErrorKind::MissingRequiredArgument;
+        let refused = parse(&["--count", "3"]).err().map(|error| error.kind());
+        assert_eq!(refused, Some(MissingRequiredArgument));
+        for mode in [&["--stream"][..], &["--matrix", "wled.local"]] {
+            let arguments = [&["--count", "3"], mode].concat();
+            let cli = parse(&arguments).unwrap_or_else(|error| panic!("{mode:?}: {error}"));
+            assert_eq!(cli.count, Some(3), "{mode:?}");
+        }
     }
 
     #[test]
