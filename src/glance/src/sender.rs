@@ -99,6 +99,11 @@ pub enum AddressError {
         /// The text after the last colon.
         port: String,
     },
+    /// The host has a colon or a bracket, and it is not an IPv6 address.
+    BadIpv6 {
+        /// The text that the person gave.
+        text: String,
+    },
 }
 
 impl fmt::Display for AddressError {
@@ -117,12 +122,29 @@ impl fmt::Display for AddressError {
                 f,
                 "the port of the matrix must be a number from 1 to 65535, and \"{port}\" is not"
             )?,
+            AddressError::BadIpv6 { text } => write!(
+                f,
+                "an address of the matrix with more than one colon or with a bracket must be an \
+                 IPv6 address, and \"{text}\" is not. Put brackets around an IPv6 address that has \
+                 a port, for example [2001:db8::10]:4048"
+            )?,
         }
         write!(f, ". {ADDRESS_FORM}")
     }
 }
 
 impl std::error::Error for AddressError {}
+
+/// Tells if the text is an IPv6 address, with or without a zone, for example
+/// `fe80::1%lo`.
+fn is_ipv6(text: &str) -> bool {
+    let (address, zone) = match text.split_once('%') {
+        Some((address, zone)) => (address, Some(zone)),
+        None => (text, None),
+    };
+    address.parse::<Ipv6Addr>().is_ok()
+        && zone.is_none_or(|zone| !zone.is_empty() && !zone.contains([':', '[', ']']))
+}
 
 impl FromStr for Address {
     type Err = AddressError;
@@ -134,8 +156,9 @@ impl FromStr for Address {
     ///
     /// # Errors
     ///
-    /// Returns an error if the text is empty, starts with `-`, has no host, or
-    /// has a port that is not a number from 1 to 65535.
+    /// Returns an error if the text is empty, starts with `-`, has no host, has
+    /// a colon or a bracket in a host that is not an IPv6 address, or has a port
+    /// that is not a number from 1 to 65535.
     fn from_str(text: &str) -> Result<Address, AddressError> {
         let owned = || text.to_owned();
         if text.is_empty() {
@@ -147,15 +170,8 @@ impl FromStr for Address {
         // An IPv6 address holds colons, so the last colon divides a host from a
         // port only when the text is not such an address.
         let (host, port) = match text.rsplit_once(':') {
-            Some((host, port)) if text.parse::<Ipv6Addr>().is_err() && !port.ends_with(']') => {
-                let port = port
-                    .parse::<NonZeroU16>()
-                    .map_err(|_| AddressError::BadPort {
-                        port: port.to_owned(),
-                    })?;
-                (host, port.get())
-            }
-            _ => (text, ddp::PORT),
+            Some((host, port)) if !is_ipv6(text) && !port.ends_with(']') => (host, Some(port)),
+            _ => (text, None),
         };
         let host = host
             .strip_prefix('[')
@@ -164,6 +180,19 @@ impl FromStr for Address {
         if host.is_empty() {
             return Err(AddressError::NoHost { text: owned() });
         }
+        // Before the port: the last colon of a bad address can be inside it.
+        if host.contains([':', '[', ']']) && !is_ipv6(host) {
+            return Err(AddressError::BadIpv6 { text: owned() });
+        }
+        let port = match port {
+            Some(port) => port
+                .parse::<NonZeroU16>()
+                .map_err(|_| AddressError::BadPort {
+                    port: port.to_owned(),
+                })?
+                .get(),
+            None => ddp::PORT,
+        };
         Ok(Address {
             host: host.to_owned(),
             port,
