@@ -8,9 +8,10 @@
 //! reason = "Two programs with different privileges."
 //! ```
 //!
-//! An entry that matches no finding is a finding, thus the file cannot excuse a
-//! fault that somebody adds later. The audit knows that an entry is stale only
-//! when it read the full repository. For each other entry it gives a note.
+//! An entry is for each count of its finding, and for each workspace of its
+//! repository. An entry that matches no finding is a finding. The audit knows
+//! that an entry is stale only when it read the full repository. For each other
+//! entry it gives a note.
 
 use std::fs;
 use std::path::Path;
