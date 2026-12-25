@@ -89,7 +89,6 @@ pub const ALLOWED_SPLIT_TESTS: &[AllowedPackage] = &[
     AllowedPackage::issue_971("msgs"),
     AllowedPackage::issue_971("nle"),
     AllowedPackage::issue_971("nodenuke"),
-    AllowedPackage::issue_971("op-cache"),
 ];
 
 /// Everything that can stop the audit from reaching a verdict.
