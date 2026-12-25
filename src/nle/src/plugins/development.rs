@@ -119,6 +119,7 @@ impl From<String> for Failure {
 /// - A plugin does not load again while its files hold what it loaded from, thus its
 ///   log stays. This is also true after a failure, for example a shared name.
 /// - A folder whose files do not load keeps its old plugin, and the reason shows.
+///   The same files do not load again when the cause is in them.
 /// - The load uses the bytes of the component that gave its SHA-256.
 ///
 /// When two folders have the same plugin name, neither of the new versions loads.
@@ -197,9 +198,15 @@ fn load_read(
                 .iter()
                 .filter(|(_, other)| other.contents.name() == Some(name))
                 .map(|(folder, _)| folder.display().to_string());
-            refuse_a_shared_name(name, same, GIVE_EACH_ITS_NAME)?;
+            refuse_a_shared_name(name, same, GIVE_EACH_ITS_NAME).map_err(|reason| Failure {
+                reason,
+                can_go_away: true,
+            })?;
             if let Some(plugin) = unchanged(old, folder, contents) {
                 return Ok(plugin.clone());
+            }
+            if let Some(reason) = failed_before(old, folder, contents) {
+                return Err(reason.clone().into());
             }
             let component = look.component.as_ref().map_err(String::clone)?;
             let host = host().map_err(ToString::to_string)?;
@@ -244,6 +251,18 @@ fn load_read(
 /// What the last load gave for `folder`.
 fn of_folder<'o>(old: &'o [DevelopmentFolder], folder: &Path) -> Option<&'o DevelopmentFolder> {
     old.iter().find(|old| old.folder == folder)
+}
+
+/// The reason why `folder` did not load, when the cause is in the same `contents`.
+fn failed_before<'o>(
+    old: &'o [DevelopmentFolder],
+    folder: &Path,
+    contents: &Contents,
+) -> Option<&'o String> {
+    of_folder(old, folder)
+        .filter(|old| old.contents.as_ref() == Some(contents))?
+        .failure
+        .as_ref()
 }
 
 /// The plugin of `folder`, when it loaded from the same `contents`.
