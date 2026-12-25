@@ -2328,6 +2328,28 @@ for (const time of [0.5, 1.25, 1.5, 3, 4.75, 5]) {
     }
 
     #[test]
+    fn the_terminal_gets_the_pointer_only_at_the_full_screen_under_node() {
+        // xterm.js finds the cell of the pointer with the cell size before the
+        // transform. Thus a scaled terminal gets no pointer.
+        let epilogue = r#"
+for (const time of [0.5, 1.5, 3, 5]) {
+    player.seekTo(time);
+    console.log(`${time} ${host.style.pointerEvents}`);
+}
+"#;
+        assert_eq!(
+            run_zooms(&serde_json::json!([zoom_json()]), epilogue),
+            ["0.5 auto", "1.5 none", "3 none", "5 auto"]
+        );
+        // A zoom of level 1 does not scale the terminal.
+        let unscaled = zoom_with(&serde_json::json!({"level": 1.0}));
+        assert_eq!(
+            run_zooms(&serde_json::json!([unscaled]), epilogue),
+            ["0.5 auto", "1.5 auto", "3 auto", "5 auto"]
+        );
+    }
+
+    #[test]
     fn a_zoom_dims_each_cell_outside_its_region_under_node() {
         let epilogue = r#"
 const overlay = terminalLayer('zoom-overlay');
