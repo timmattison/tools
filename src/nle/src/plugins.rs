@@ -19,6 +19,7 @@ use crate::pipeline::{
 use crate::renderers::{recent_input, FrameView, RendererFn};
 use crate::types::{Event, EventType, FilterKind, FilterOptions};
 
+pub mod development;
 pub mod directory;
 #[cfg(test)]
 pub(crate) mod fixtures;

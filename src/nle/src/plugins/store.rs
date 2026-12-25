@@ -24,7 +24,7 @@ const NO_CONFIG_DIRECTORY: &str = "the system names no configuration directory. 
      HOME, and start the editor again.";
 
 /// The function that gives the host. It runs only when a plugin needs the host.
-type HostFn = fn() -> Result<&'static Host, &'static HostError>;
+pub(super) type HostFn = fn() -> Result<&'static Host, &'static HostError>;
 
 /// The plugins of one user on one machine. The editor uses
 /// [`PluginStore::desktop`]. A test gives its own directory, settings file, and

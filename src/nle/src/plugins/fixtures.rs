@@ -122,12 +122,19 @@ pub(crate) fn install_conformance_analyzer_in(folder: &Path) {
 /// manifest decides. A renderer asks for the input of the last 0.3 s.
 pub(crate) fn install_conformance_as(plugin_type: &str, folder: &Path) {
     install_in(CONFORMANCE, folder);
+    edit_manifest(folder, |manifest| {
+        manifest["type"] = plugin_type.into();
+        if plugin_type == "renderer" {
+            manifest["lookback"] = 0.3.into();
+        }
+    });
+}
+
+/// Makes `change` to the manifest of the plugin in `folder`.
+pub(crate) fn edit_manifest(folder: &Path, change: impl FnOnce(&mut serde_json::Value)) {
     let path = folder.join("plugin.json");
     let text = fs::read_to_string(&path).expect("the manifest");
-    let mut manifest: serde_json::Value = serde_json::from_str(&text).expect("the manifest");
-    manifest["type"] = plugin_type.into();
-    if plugin_type == "renderer" {
-        manifest["lookback"] = 0.3.into();
-    }
+    let mut manifest = serde_json::from_str(&text).expect("the manifest");
+    change(&mut manifest);
     fs::write(&path, manifest.to_string()).expect("the manifest");
 }

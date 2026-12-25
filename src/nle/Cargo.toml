@@ -48,8 +48,12 @@ which = { workspace = true }
 # client also names rustls, because a build of the whole workspace turns the
 # other TLS backend on too.
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
-# The SHA-256 of the component of a downloaded plugin.
+# The SHA-256 of the component of a downloaded plugin and of a development plugin.
 sha2 = { workspace = true }
+# The options of the command line.
+clap = { workspace = true }
+# The watch of the development folders of the plugins.
+notify = { workspace = true }
 # The file dialog of the Open Recording button. These are the same features that
 # dioxus-desktop uses, so the build holds one copy of rfd.
 rfd = { version = "0.17", default-features = false, features = ["xdg-portal"] }
@@ -63,6 +67,8 @@ toml = { workspace = true }
 gitscratch = { workspace = true, features = ["testing"] }
 # The time limit of each wait of a test for an event.
 testwait = { workspace = true }
+# The feature `test-util` gives a test the clock of the pause after a change.
+tokio = { workspace = true, features = ["test-util"] }
 # The `https` server of the install tests, and its certificate.
 rcgen = { workspace = true }
 tokio-rustls = { workspace = true }

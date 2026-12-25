@@ -261,8 +261,9 @@ impl fmt::Display for PluginType {
     }
 }
 
-/// A manifest that obeys the rules.
-#[derive(Debug, Clone)]
+/// A manifest that obeys the rules. Two manifests are equal when each field is
+/// equal, thus a change of the layout of the file is no change.
+#[derive(Debug, Clone, PartialEq)]
 pub struct Manifest {
     name: PluginName,
     version: semver::Version,
@@ -409,7 +410,7 @@ fn read_manifest(file: &Path) -> Result<String, ManifestError> {
 
 /// A plugin folder whose manifest obeys the rules. [`PluginFolder::component`]
 /// checks the file that `entry` gives.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct PluginFolder {
     manifest: Manifest,
     folder: PathBuf,
