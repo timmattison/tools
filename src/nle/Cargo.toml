@@ -43,6 +43,13 @@ dirs = { workspace = true }
 regex = { workspace = true }
 # The video export finds FFmpeg on a PATH that it builds.
 which = { workspace = true }
+# The download of a plugin from a URL. This is the feature list of `ufa`, for the
+# same reason: rustls reads a certificate in the same way on each platform. The
+# client also names rustls, because a build of the whole workspace turns the
+# other TLS backend on too.
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
+# The SHA-256 of the component of a downloaded plugin.
+sha2 = { workspace = true }
 # The file dialog of the Open Recording button. These are the same features that
 # dioxus-desktop uses, so the build holds one copy of rfd.
 rfd = { version = "0.17", default-features = false, features = ["xdg-portal"] }
@@ -56,6 +63,9 @@ toml = { workspace = true }
 gitscratch = { workspace = true, features = ["testing"] }
 # The time limit of each wait of a test for an event.
 testwait = { workspace = true }
+# The `https` server of the install tests, and its certificate.
+rcgen = { workspace = true }
+tokio-rustls = { workspace = true }
 
 [lints]
 workspace = true

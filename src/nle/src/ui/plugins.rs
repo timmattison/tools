@@ -1,13 +1,13 @@
 //! The Plugins section of the properties panel, and the plugins of the window.
 //!
 //! The section shows each plugin that loaded with its log, each folder that did
-//! not load with its reason, and the limits of one call. The window shows it
-//! with no open recording too.
+//! not load with its reason, the form of the `install` module, and the limits of
+//! one call. The window shows it with no open recording too.
 //!
 //! The plugins load in the background, thus the window opens at once, also when
-//! the start code of a plugin runs to its limit. A change of the limits loads
-//! the plugins again. After each load, the editor of the open document gets the
-//! new filters and the new renderers.
+//! the start code of a plugin runs to its limit. A change of the limits and an
+//! install load the plugins again. After each load, the editor of the open
+//! document gets the new filters and the new renderers.
 
 use std::slice;
 use std::sync::Arc;
@@ -26,6 +26,9 @@ use crate::plugins::store::PluginStore;
 use crate::renderers::RendererRegistry;
 use crate::settings::{PluginLimits, Settings};
 use crate::types::{AppliedRenderer, LoadedRecording};
+
+mod install;
+use install::{InstallForm, Step};
 
 /// The heading of the section.
 const PLUGINS_HEADING: &str = "Plugins";
@@ -63,6 +66,8 @@ pub(super) struct Plugins {
     installed: Signal<Option<Installed>>,
     /// The limits of one call.
     limits: Signal<PluginLimits>,
+    /// The step of the install from a URL.
+    step: Signal<Step>,
 }
 
 /// The result of one load.
@@ -87,6 +92,7 @@ pub(super) fn use_plugins(
         document,
         installed: use_signal(|| None),
         limits: use_signal(|| limits),
+        step: use_signal(Step::default),
     };
     use_hook(|| spawn(plugins.load()));
     plugins
@@ -157,6 +163,14 @@ impl Plugins {
         self.installed.read().is_none()
     }
 
+    /// Whether a load runs, or an install that the person accepted. Two of them
+    /// must not run together, because each one reads or renames the folders of the
+    /// plugins. A component that calls this function renders again at the start and
+    /// at the end of each of them.
+    fn is_busy(self) -> bool {
+        self.is_loading() || matches!(*self.step.read(), Step::Installing)
+    }
+
     /// Loads the plugins, and gives their filters and their renderers to the editor
     /// of the open document.
     async fn load(mut self) {
@@ -198,7 +212,8 @@ impl Plugins {
     }
 }
 
-/// The Plugins section. `on_result` gets the outcome of each Apply Limits.
+/// The Plugins section. `on_result` gets the outcome of each Apply Limits, of
+/// each download, and of each install.
 #[component]
 pub(super) fn PluginsPanel(
     plugins: Plugins,
@@ -220,6 +235,7 @@ pub(super) fn PluginsPanel(
                 },
                 Some(installed) => installed_rows(&installed.plugins),
             }
+            InstallForm { plugins, on_result }
             LimitsForm { plugins, on_result }
         }
     }
@@ -334,8 +350,8 @@ fn source_label(source: LogSource) -> &'static str {
 }
 
 /// The three limits of one call, and the button that applies them. The button
-/// is disabled while the plugins load. `on_result` gets the outcome of each
-/// Apply Limits.
+/// is disabled while the plugins load and while an install runs. `on_result`
+/// gets the outcome of each Apply Limits.
 #[component]
 fn LimitsForm(plugins: Plugins, on_result: EventHandler<Result<(), String>>) -> Element {
     let limits = *plugins.limits.peek();
@@ -351,7 +367,7 @@ fn LimitsForm(plugins: Plugins, on_result: EventHandler<Result<(), String>>) -> 
         defaults.fuel_billions(),
         defaults.deadline_seconds(),
     );
-    let loading = plugins.is_loading();
+    let busy = plugins.is_busy();
     rsx! {
         p { class: "edit-hint", "{hint}" }
         for (label , range , mut text) in [
@@ -373,11 +389,11 @@ fn LimitsForm(plugins: Plugins, on_result: EventHandler<Result<(), String>>) -> 
             }
         }
         button {
-            disabled: loading,
+            disabled: busy,
             onclick: move |_| {
                 // The webview sends no click to a disabled button, but two loads
                 // must not run together.
-                if plugins.installed.peek().is_none() {
+                if plugins.is_busy() {
                     return;
                 }
                 let outcome = PluginLimits::from_text(&memory.read(), &fuel.read(), &deadline.read())

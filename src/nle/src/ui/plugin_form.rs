@@ -219,6 +219,11 @@ fn text_of(option_type: &OptionType, value: &Value) -> String {
     }
 }
 
+/// The text that the widget of `option` shows before a person changes it.
+pub(super) fn default_text(option: &DeclaredOption) -> String {
+    text_of(option.option_type(), &option.default_value().clone().into())
+}
+
 /// The JSON value of the `text` in the widget of an option of the type
 /// `option_type`, or the problem of a text that is no value of that type.
 fn value_of(option_type: &OptionType, text: &str) -> Result<Value, String> {

@@ -157,6 +157,34 @@ Drag an edge of the block of a clip, with no Alt held, to trim the clip:
   release, with one edit, thus one **Undo** puts the clip back.
 - Press Escape during the drag to stop it. The project does not change.
 
+Drag the yellow bar of an annotation to move the annotation in time, or drag the
+right edge of the bar to change its duration:
+
+- The drag starts after the pointer moves 4 px. A shorter press is a click,
+  and it changes nothing. A drag that ends at the time of the press changes
+  nothing too.
+- A move keeps the duration of the annotation. A drag of the right edge keeps
+  its start. The left edge has no handle, thus a drag of it moves the bar.
+- The handle at the right edge is 8 px wide. A bar with less than 24 px inside
+  the timeline has no handle, and a press on it moves the annotation. Zoom in to
+  change the duration of a short annotation. A drag of the edge stops where the
+  bar is 24 px wide.
+- The start and the end snap to the same targets as a moved clip, within 10 px:
+  time 0, the playhead, and the start and the end of each clip. A time that
+  snaps to no target goes to the nearest whole millisecond, or back to its value
+  before the drag when that is as near.
+- The whole bar stays in the timeline. The start stops at time 0, and the end
+  stops at the end of the last clip. If a short clip ends a long clip, the end
+  stops at the end of the short clip, because the render drops an annotation
+  that starts later. A move puts a bar that passed that end before the drag
+  wholly into the timeline.
+- During the drag, only the bar changes, and its tooltip gives the new times.
+  The project changes at the release, with one edit, thus one **Undo** puts the
+  annotation back.
+- Press Escape during the drag to stop it. The project does not change.
+- Where two bars overlap, the press takes the bar on top: the annotation that
+  you added last.
+
 **Add Track**, beside the zoom buttons, adds an empty track under the last
 track. One **Undo** removes it.
 
@@ -818,6 +846,11 @@ the same forms as the time of a chapter. **Edit** puts an annotation back in
 the form, and **Remove** deletes it. Each change is an edit, thus undo and redo
 include it, and the project file keeps the annotations.
 
+A drag of the bar of an annotation on the timeline also changes its start or its
+duration, as the text about that drag above says. If the form edits that
+annotation, the edit stays open. The form takes the start and the duration of the
+drag, and it keeps the other fields that you typed.
+
 The form also sets the look of the annotation:
 
 - **Position**: **Above** or **Below** puts the text in a band above or below
@@ -1106,8 +1139,9 @@ At its start, the editor loads each folder of the plugins directory:
   `plugin:<name>`. When the plugin of a filter is absent, the render fails with
   an error that names the kind. An absent analyzer does not fail the render. An
   absent renderer fails only an MP4 or GIF export.
-- The editor does not watch the directory. After you add or change a plugin,
-  start the editor again.
+- The editor does not watch the directory. After you add or change a folder by
+  hand, start the editor again. [An install from a URL](#install-a-plugin-from-a-url)
+  needs no new start.
 
 ### Filter plugins
 
@@ -1203,6 +1237,7 @@ recording is open. It shows:
 - Each folder that did not load, with the reason. Such a folder stops neither
   the editor nor the other plugins. When folders have the same plugin name, none
   of them loads, and the reason names each of them.
+- The form for [an install from a URL](#install-a-plugin-from-a-url).
 - The limits of one call of a plugin. **Apply Limits** saves them in the
   settings file and loads the plugins again, thus each log starts empty.
 
@@ -1230,8 +1265,57 @@ The rules of each plugin:
   cache directory of the user. You can delete it. The next load then compiles
   the plugins again.
 
-In code, `nle_lib::plugins::directory::load` loads a plugins directory, and
-`nle_lib::plugins::load` loads one plugin folder.
+In code, `nle_lib::plugins::directory::load` loads a plugins directory,
+`nle_lib::plugins::load` loads one plugin folder, and
+`nle_lib::plugins::install` holds the download and the install.
+
+### Install a plugin from a URL
+
+1. In the **Plugins** section, write the URL of the `plugin.json` into **Plugin
+   URL**, and click **Download Plugin**. **Cancel** stops the download.
+2. Read the facts of the plugin: the name, the version, the type, the size, the
+   SHA-256 of the component, the URL, and then the description and the options
+   with their defaults. Compare the SHA-256 with the one that the author
+   publishes. The description and the options show with no line break of their
+   own, and a line break, a different control character or a bidirectional
+   control shows as an escape, for example `\n`. A long text wraps, and a border
+   at the left of each of its lines shows that it is the text of the author.
+3. Click **Install Plugin**, or click **Cancel** to refuse the plugin.
+
+The editor writes no file before you click **Install Plugin**. After an install,
+it loads all plugins again, thus each log starts empty.
+
+- **The URL must be on `https`**, and so must the target of each redirect. It
+  must name a `plugin.json`, and it must hold no user name and no password.
+- The editor trusts only the public root certificates that are part of the
+  program. It refuses a server with a certificate from a private authority, for
+  example a company proxy that opens each `https` connection.
+- The manifest has at most 64 KiB, and the component has at most 64 MiB. The
+  editor stops the download at the limit.
+- **To update a plugin, install it again from the same URL.** The editor never
+  looks for an update by itself. The new copy replaces the whole folder of the old
+  one, thus a file that you added to that folder goes away.
+- **A plugin with the same name from a different source stays.** The editor
+  refuses the install, and the error banner names the installed folder and its
+  source. This rule also applies to a folder that you put there by hand. To
+  replace that plugin, delete its folder first.
+- **The editor loads the downloaded plugin before it installs it.** When the
+  plugin does not load, the banner shows the reason. The editor then installs
+  nothing, and an old copy stays.
+- The file `source.json` in the plugin folder keeps the URL and the SHA-256. When
+  you delete that file, the editor cannot update the plugin.
+
+An install that a crash stops leaves no plugin that is not complete. The names of
+its folders start with `.`, and the next load of the plugins does this work:
+
+| Folder or file in the plugins directory | What the next load does |
+| --- | --- |
+| `.nle-new-<random text>`, the new copy during an install | It deletes the folder. |
+| `.nle-old-<name>`, the old copy during an update, with no folder of the new copy | It gives the folder its name `<name>` again, and it loads the old copy. |
+| `.nle-old-<name>`, with the new copy in the folder `<name>` | It deletes `.nle-old-<name>`, and it loads the new copy. |
+| `.nle-lock`, the lock that keeps two editors apart | Nothing. The file is empty, and it stays. |
+
+The editor does not change a different folder whose name starts with `.`.
 
 [The author guide](../nle-plugins/PLUGINS.md) tells how to build, test, and
 install a plugin. The design is in

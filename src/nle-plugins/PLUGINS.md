@@ -247,6 +247,10 @@ each form.
    }
    ```
 
+   `entry` is the relative path of the component, inside the plugin folder. The
+   editor refuses an absolute path, a `..` part, a control character, and a `:`.
+   It refuses a `:` because Windows reads a name such as `C:` as a drive.
+
 ### The options
 
 The manifest declares each option of the plugin, with its type, its default,
@@ -378,6 +382,50 @@ To use a renderer, select it in the **Renderers** panel, set its options, and
 click **Add Renderer**. Then export the recording as an MP4 or a GIF. The preview
 does not show the renderer. When the project has more than one renderer, a later
 one draws over an earlier one, and **Move Up** and **Move Down** change the order.
+
+## Publish
+
+A user can install your plugin from a URL, in the **Plugins** section of the
+editor. To publish a plugin, put its two files on a server:
+
+1. Put `plugin.json` and the component on `https`. The editor refuses `http`,
+   also as the target of a redirect. A static server is sufficient. The
+   certificate of the server must be from a public authority, because the editor
+   trusts no private one.
+2. Keep the place of the component that `entry` gives. The editor reads the
+   component relative to the URL of `plugin.json`. For the URL
+   `https://example.com/hide-input/plugin.json` and the entry `./plugin.wasm`, it
+   gets `https://example.com/hide-input/plugin.wasm`.
+3. Publish the URL of `plugin.json` and the SHA-256 of the component. The editor
+   shows the SHA-256 before the install, thus the user can compare the two:
+
+   ```sh
+   # Linux. On macOS, the command is `shasum -a 256`.
+   sha256sum plugin.wasm
+   ```
+
+These rules apply:
+
+- `plugin.json` has at most 64 KiB, and the component has at most 64 MiB.
+- The URL must end with the file name `plugin.json`. A query after it is
+  permitted, but the editor does not add it to the URL of the component.
+- When the server redirects the request for `plugin.json`, the component still
+  comes from the folder of the URL that the user gave.
+- Give the component a name other than `plugin.json` and `source.json`. The
+  editor writes the source of an installed plugin into `source.json`.
+- The editor loads the plugin with the limits of the user before it installs it.
+  When the load fails, it installs nothing.
+- Before the install, the editor shows the description, each label and each
+  default with no line break of its own. A line break, a different control
+  character and a bidirectional control show as an escape, for example `\n`. A
+  long text wraps, and a border at the left of each of its lines shows whose
+  text it is.
+
+To publish a new version, change the files at the same URL. The user then
+installs the plugin again from that URL, and the new copy replaces the old one.
+The editor does not look for a new version by itself. **Keep the URL and the
+`name`**, because the editor refuses a plugin whose `name` is installed from a
+different URL.
 
 ## What a plugin can do
 

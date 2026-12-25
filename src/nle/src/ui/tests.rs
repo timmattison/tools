@@ -574,9 +574,15 @@ fn text_between(page: &str, start: &str, end: &str) -> String {
     text.to_owned()
 }
 
-/// The number of the fields of the Plugins section. The first render creates
-/// them, before each other field.
+/// The number of the fields for the limits of the plugins. The first render
+/// creates them, before each other field.
 const LIMIT_INPUTS: usize = 3;
+/// The number of the fields of the Plugins section: the fields for the limits,
+/// then the field for the URL of a plugin.
+const PLUGIN_INPUTS: usize = LIMIT_INPUTS + 1;
+/// The number of the buttons of the Plugins section in the first render: Apply
+/// Limits, then Download Plugin.
+const PLUGIN_BUTTONS: usize = 2;
 /// The place of the first field of the speed panel in `Window::open_inputs`.
 const SPEED_INPUTS: usize = 0;
 /// The place of the first field of the fast-forward panel.
@@ -712,12 +718,18 @@ impl Window {
         self.first_render[0]
     }
 
+    /// The Download Plugin button of the first render. It comes after the Apply
+    /// Limits button.
+    fn download_plugin_button(&self) -> ElementId {
+        self.first_render[1]
+    }
+
     /// The button of the menu bar at `position`. The first render creates the
-    /// click listeners of the menu bar after the Apply Limits button, in this
-    /// order: Open Recording, Add Recording, Undo, Redo.
+    /// click listeners of the menu bar after the buttons of the Plugins section,
+    /// in this order: Open Recording, Add Recording, Undo, Redo.
     fn menu_button(&self, position: usize, name: &str) -> ElementId {
         self.first_render
-            .get(position + 1)
+            .get(position + PLUGIN_BUTTONS)
             .copied()
             .unwrap_or_else(|| panic!("no {name} button in {:?}", self.first_render))
     }
@@ -1021,12 +1033,12 @@ impl Window {
     /// panel, and its Fade time, Row, and Column fields. An export bar that
     /// shows no video settings has no `input` listener.
     ///
-    /// The three fields of the Plugins section come from the first render, thus
-    /// they are not in this list.
+    /// The fields of the Plugins section come from the first render, thus they
+    /// are not in this list.
     fn open_inputs(&self) -> [ElementId; 45] {
         self.listeners
             .get("input")
-            .map(|inputs| inputs[LIMIT_INPUTS..].to_vec())
+            .map(|inputs| inputs[PLUGIN_INPUTS..].to_vec())
             .unwrap_or_default()
             .try_into()
             .unwrap_or_else(|ids: Vec<ElementId>| panic!("the page has the inputs {ids:?}"))
@@ -1250,6 +1262,12 @@ impl Window {
     /// The Add Chapter button of the render of a recording with no chapter.
     fn add_chapter_button(&self) -> ElementId {
         let [_, _, _, _, _, _, _, _, _, _, add, ..] = self.load_buttons();
+        add
+    }
+
+    /// The Add Annotation button of the render of a recording with no chapter.
+    fn add_annotation_button(&self) -> ElementId {
+        let [_, _, _, _, _, _, _, _, _, _, _, add, ..] = self.load_buttons();
         add
     }
 
@@ -1570,8 +1588,9 @@ async fn app_with_no_recording_has_an_enabled_open_button_and_no_dialog() {
     let fakes = Fakes::new();
     let window = Window::open(&fakes);
     assert!(!window.open_is_disabled(), "{}", window.html());
-    // Apply Limits, Open Recording, Add Recording, Undo, and Redo.
-    assert_eq!(window.first_render.len(), 5);
+    // Apply Limits, Download Plugin, Open Recording, Add Recording, Undo, and
+    // Redo.
+    assert_eq!(window.first_render.len(), PLUGIN_BUTTONS + 4);
     assert_eq!((fakes.picks(), fakes.loads().len()), (0, 0));
 }
 
@@ -4138,6 +4157,40 @@ async fn a_new_recording_opens_with_the_whole_timeline() {
     assert_eq!(window.clip_style(), whole);
 }
 
+/// Decision D-864-2: a drag of the bar of the annotation that the form edits
+/// keeps the edit open.
+#[tokio::test]
+async fn a_drag_of_the_bar_of_the_annotation_in_edit_keeps_the_edit_open() {
+    let mut window = open_recording().await;
+    let add = window.add_annotation_button();
+    let [start, duration, text, ..] = window.annotation_fields();
+    window.type_into(start, "10");
+    window.type_into(duration, "5");
+    window.type_into(text, "Build");
+    window.click(add);
+    // The row of the annotation has the buttons Edit and Remove, in this order.
+    let edit = window.newest[0];
+    let bars = window.newest_listeners_of("pointerdown");
+    let [bar] = bars[..] else {
+        panic!("one bar expected: {bars:?}")
+    };
+    window.click(edit);
+    window.type_into(text, "Typed");
+
+    window.pointer_on(bar, "pointerdown", timeline_x(12.0), 1);
+    window.pointer_on_timeline("pointermove", timeline_x(19.0), 1);
+    window.pointer_on_timeline("pointerup", timeline_x(19.0), 0);
+
+    let form = text_between(&window.html(), "<h3>Annotations</h3>", "Cancel</button>");
+    assert!(form.contains("Save Annotation"), "{form}");
+    for value in ["17", "5", "Typed"] {
+        assert!(
+            form.contains(&format!("value=\"{value}\"")),
+            "{value} in {form}"
+        );
+    }
+}
+
 /// The key `i` of the selection, with no modifier.
 const SELECT_FROM_KEY: Press = Press {
     text: "i",
@@ -4711,6 +4764,38 @@ fn the_label_of_a_redaction_is_above_the_label_of_a_size_change() {
     // A z-index of the mark makes a stacking context, and the z-index of the
     // label then counts only in that mark.
     assert_eq!(z_index(".redaction-mark"), None);
+}
+
+/// The bar of an annotation takes the press that starts its drag. A drag that
+/// starts on selected text starts a drag of the browser, which cancels the
+/// pointer, thus nobody can select the text of a bar.
+#[test]
+fn the_bar_of_an_annotation_takes_the_pointer_and_its_text_is_not_selectable() {
+    let bar = rule_body(".annotation-mark");
+    assert!(!bar.contains("pointer-events: none;"), "{bar}");
+    for declaration in [
+        "cursor: grab;",
+        "-webkit-user-select: none;",
+        "user-select: none;",
+    ] {
+        assert!(bar.contains(declaration), "{declaration} in {bar}");
+    }
+    let handle = rule_body(".annotation-mark-handle");
+    for declaration in ["position: absolute;", "cursor: ew-resize;"] {
+        assert!(handle.contains(declaration), "{declaration} in {handle}");
+    }
+}
+
+/// A drag can put a bar over a bar that the view draws later. The bar of the drag
+/// stays above it, and under the playhead.
+#[test]
+fn the_bar_of_a_drag_is_above_the_other_bars_and_under_the_playhead() {
+    let bar = z_index(".annotation-mark");
+    let playhead = z_index(".timeline-playhead");
+    for class in [".annotation-mark-dragged", ".annotation-mark-resized"] {
+        let dragged = z_index(class);
+        assert!(dragged > bar && dragged < playhead, "{class}: {dragged:?}");
+    }
 }
 
 /// The selectors of the rules of the style sheet, in source order.

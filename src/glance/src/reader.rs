@@ -1,9 +1,10 @@
-//! The reader of the kernel: the CPU tick counters and the memory pressure.
+//! The reader of the kernel: the CPU tick counters, the memory pressure, and the
+//! load average with the number of cores.
 //!
 //! Each platform has its own [`Reader`], with the same interface.
 //!
 //! - On macOS, the reader calls the kernel through libc.
-//! - On Linux, the reader reads four files of `/proc`, and
+//! - On Linux, the reader reads five files of `/proc`, and
 //!   [`crate::procfs`] parses their text. It needs no unsafe code and no
 //!   child process.
 
@@ -69,11 +70,13 @@ mod macos {
     use std::ffi::CStr;
     use std::io;
     use std::mem::{size_of, MaybeUninit};
+    use std::num::NonZeroU32;
     use std::ptr;
 
     use super::ReadError;
     use crate::cpu::Ticks;
     use crate::host::HostName;
+    use crate::load::Load;
     use crate::sample::Reading;
 
     /// The name of the call that reads the CPU tick counters.
@@ -84,6 +87,12 @@ mod macos {
 
     /// The `sysctl` that holds the percentage of the memory that is free.
     const FREE_PERCENT: &CStr = c"kern.memorystatus_level";
+
+    /// The name of the call that reads the load averages.
+    const LOAD_CALL: &str = "getloadavg";
+
+    /// The `sysctl` that holds the number of logical CPUs that are online.
+    const CORES: &CStr = c"hw.logicalcpu";
 
     /// The index of the user ticks in `cpu_ticks`.
     const USER_INDEX: usize = libc::CPU_STATE_USER as usize;
@@ -136,7 +145,7 @@ mod macos {
             &self.host_name
         }
 
-        /// Reads the CPU tick counters and the memory pressure.
+        /// Reads the CPU tick counters, the memory pressure, and the load.
         ///
         /// # Errors
         ///
@@ -147,6 +156,7 @@ mod macos {
                 ticks,
                 pressure_level: read_i32_sysctl(PRESSURE_LEVEL)?,
                 free_percent: read_i32_sysctl(FREE_PERCENT)?,
+                load: read_load()?,
             })
         }
 
@@ -184,6 +194,33 @@ mod macos {
         }
     }
 
+    /// Reads the 1-minute load average and the number of logical CPUs that are
+    /// online.
+    fn read_load() -> Result<Load, ReadError> {
+        let mut average = 0.0;
+        // SAFETY: the pointer names one `f64` of this function, and the call writes
+        // no more than the one value that the second argument states.
+        let count = unsafe { libc::getloadavg(&mut average, 1) };
+        if count != 1 {
+            return Err(ReadError {
+                call: LOAD_CALL,
+                reason: format!("the call ended with {count}"),
+            });
+        }
+        let raw = read_i32_sysctl(CORES)?;
+        let cores = u32::try_from(raw)
+            .ok()
+            .and_then(NonZeroU32::new)
+            .ok_or_else(|| ReadError {
+                call: sysctl_name(CORES),
+                reason: format!("the kernel gave {raw} cores"),
+            })?;
+        Load::new(average, cores).ok_or_else(|| ReadError {
+            call: LOAD_CALL,
+            reason: format!("the call gave {average}, which is not a load average"),
+        })
+    }
+
     /// The size of the buffer that receives the name of the host.
     const HOST_NAME_BUFFER: usize = 256;
 
@@ -206,9 +243,14 @@ mod macos {
         HostName::from_raw(buffer.get(..end).unwrap_or_default())
     }
 
+    /// The name of a `sysctl` for the text of an error.
+    fn sysctl_name(name: &'static CStr) -> &'static str {
+        name.to_str().unwrap_or("sysctl")
+    }
+
     /// Reads the `i32` value of the `sysctl` `name`.
     fn read_i32_sysctl(name: &'static CStr) -> Result<i32, ReadError> {
-        let call = name.to_str().unwrap_or("sysctl");
+        let call = sysctl_name(name);
         let mut value: i32 = 0;
         let mut size = size_of::<i32>();
         // SAFETY: `name` is a C string. The pointer names one `i32` of this
@@ -242,7 +284,7 @@ mod macos {
     }
 }
 
-/// The reader of Linux, through four files of `/proc`.
+/// The reader of Linux, through five files of `/proc`.
 #[cfg(target_os = "linux")]
 mod linux {
     use std::fs;
@@ -250,7 +292,9 @@ mod linux {
 
     use super::ReadError;
     use crate::host::HostName;
-    use crate::procfs::{self, HOSTNAME_PATH, MEMINFO_PATH, PRESSURE_PATH, STAT_PATH};
+    use crate::procfs::{
+        self, HOSTNAME_PATH, LOADAVG_PATH, MEMINFO_PATH, PRESSURE_PATH, STAT_PATH,
+    };
     use crate::sample::Reading;
 
     /// A reader of the kernel values that `glance` shows.
@@ -281,7 +325,7 @@ mod linux {
             &self.host_name
         }
 
-        /// Reads the CPU tick counters and the memory pressure.
+        /// Reads the CPU tick counters, the memory pressure, and the load.
         ///
         /// A kernel that gives no pressure value gives the unknown level, and
         /// the read does not fail. Such a kernel has no `/proc/pressure/memory`,
@@ -294,8 +338,14 @@ mod linux {
         pub fn read(&self) -> Result<Reading, ReadError> {
             let stat = read_text(STAT_PATH)?;
             let meminfo = read_text(MEMINFO_PATH)?;
+            let loadavg = read_text(LOADAVG_PATH)?;
             let pressure = pressure_text(fs::read_to_string(PRESSURE_PATH))?;
-            Ok(procfs::reading(&stat, &meminfo, pressure.as_deref())?)
+            Ok(procfs::reading(
+                &stat,
+                &meminfo,
+                &loadavg,
+                pressure.as_deref(),
+            )?)
         }
     }
 
@@ -415,6 +465,18 @@ mod tests {
                 reading.free_percent
             );
         }
+    }
+
+    /// The threads that this process can run at the same time are never more than
+    /// the logical CPUs that are online.
+    #[test]
+    fn a_read_of_this_host_gives_a_load_and_the_cores() {
+        let load = Reader::new().read().expect("the kernel answers").load;
+        assert!(load.average() >= 0.0, "{load:?}");
+        assert!(load.cores().get() >= 1, "{load:?}");
+        let parallel = std::thread::available_parallelism().expect("a number of threads");
+        let cores = usize::try_from(load.cores().get()).expect("a small number");
+        assert!(cores >= parallel.get(), "{cores} cores, {parallel} threads");
     }
 
     #[test]

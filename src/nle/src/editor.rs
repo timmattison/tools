@@ -697,7 +697,7 @@ fn missing_renderer(index: usize) -> NleError {
 }
 
 /// The edit error for a clip that does not exist.
-fn missing_clip(id: ClipId) -> NleError {
+pub(crate) fn missing_clip(id: ClipId) -> NleError {
     NleError::EditError(format!("clip {} does not exist", id.0))
 }
 
@@ -721,7 +721,7 @@ fn chapter_position(project: &EditProject, id: ChapterId) -> Result<usize, NleEr
 }
 
 /// The edit error for an annotation marker that does not exist.
-fn missing_annotation(id: AnnotationId) -> NleError {
+pub(crate) fn missing_annotation(id: AnnotationId) -> NleError {
     NleError::EditError(format!("annotation {} does not exist", id.0))
 }
 
