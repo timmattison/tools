@@ -278,15 +278,16 @@ fn a_video_has_each_part_of_the_recording_and_each_setting() {
         font_scale: scale,
         corner_radius: 0.5,
     };
-    let video_note =
-        |start, text: &str, position, transition, scale| video_annotation::Annotation {
+    let video_note = |start, text: &str, position, transition, scale| {
+        video_annotation::Annotation::Text(video_annotation::TextAnnotation {
             start,
             duration: 0.5,
             text: text.to_owned(),
             position,
             style: video_style(scale),
             transition,
-        };
+        })
+    };
     let video_fade = video_annotation::AnnotationTransition::Fade { seconds: 0.25 };
     let annotations = [
         video_note(

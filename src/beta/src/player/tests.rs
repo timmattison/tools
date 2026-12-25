@@ -5,7 +5,7 @@ use std::time::Duration;
 use crossterm::event::KeyCode;
 use termstate::{Cell, ColorSource, TerminalState, TerminalTheme};
 use termvideo::annotation::{
-    Annotation, AnnotationPosition, AnnotationStyle, AnnotationTransition,
+    Annotation, AnnotationPosition, AnnotationStyle, AnnotationTransition, TextAnnotation,
 };
 use termvideo::{Event, EventType};
 
@@ -163,8 +163,8 @@ const NOTE_BACKGROUND: ColorSource = ColorSource::Rgb(200, 100, 50);
 const NOTE_FOREGROUND: ColorSource = ColorSource::Rgb(20, 40, 60);
 
 /// An annotation at `position` that shows from 1 s to 3 s with no fade.
-fn note(text: &str, position: AnnotationPosition) -> Annotation {
-    Annotation {
+fn note(text: &str, position: AnnotationPosition) -> TextAnnotation {
+    TextAnnotation {
         start: 1.0,
         duration: 2.0,
         text: text.to_owned(),
@@ -177,6 +177,11 @@ fn note(text: &str, position: AnnotationPosition) -> Annotation {
         },
         transition: AnnotationTransition::Instant,
     }
+}
+
+/// `notes` as the annotations of a recording.
+fn texts(notes: Vec<TextAnnotation>) -> Vec<Annotation> {
+    notes.into_iter().map(Annotation::Text).collect()
 }
 
 /// The position over the cell at `row` and `column`.
@@ -193,9 +198,9 @@ struct Viewer {
 impl Viewer {
     /// A viewer with a terminal of `size`, who plays a recording with the
     /// output `screen` at 0 s, a last output of nothing at 10 s, and `notes`.
-    fn new(size: (u16, u16), screen: &str, notes: Vec<Annotation>) -> Self {
+    fn new(size: (u16, u16), screen: &str, notes: Vec<TextAnnotation>) -> Self {
         let mut recording = recording(vec![output(0.0, screen), output(10.0, "")]);
-        recording.annotations = notes;
+        recording.annotations = texts(notes);
         Self::of(size, recording)
     }
 
@@ -300,7 +305,7 @@ fn the_output_under_an_overlay_shows_when_the_overlay_ends() {
         output(2.0, "\r\u{1b}[31mnew\u{1b}[0m!"),
         output(10.0, ""),
     ]);
-    recording.annotations = vec![note("HI", over(0, 0))];
+    recording.annotations = texts(vec![note("HI", over(0, 0))]);
     let mut viewer = Viewer::of(EXACT_VIEWER, recording);
 
     viewer.play_to(2.0);
@@ -312,8 +317,8 @@ fn the_output_under_an_overlay_shows_when_the_overlay_ends() {
 }
 
 /// `note` with a fade of `seconds`.
-fn faded(note: Annotation, seconds: f64) -> Annotation {
-    Annotation {
+fn faded(note: TextAnnotation, seconds: f64) -> TextAnnotation {
+    TextAnnotation {
         transition: AnnotationTransition::Fade { seconds },
         ..note
     }
@@ -371,7 +376,7 @@ fn a_fade_moves_the_two_colors_from_the_background_of_the_recording() {
 }
 
 /// The rows of `viewer` at 0 s, before each annotation, and at 2 s.
-fn rows_before_and_during(size: (u16, u16), notes: Vec<Annotation>) -> [Vec<String>; 2] {
+fn rows_before_and_during(size: (u16, u16), notes: Vec<TextAnnotation>) -> [Vec<String>; 2] {
     let mut viewer = Viewer::new(size, FULL_SCREEN, notes);
     let before = viewer.rows();
     viewer.play_to(2.0);
@@ -488,8 +493,9 @@ fn an_overlay_keeps_its_cell_when_the_recording_moves_down() {
 #[test]
 fn the_playback_goes_on_after_the_last_event_until_the_last_annotation_ends() {
     let mut recording = recording(vec![output(0.0, "text")]);
-    recording.annotations = vec![note("HI", over(0, 0)), note("X", over(3, 0))];
-    recording.annotations[1].duration = 1.0;
+    let mut short = note("X", over(3, 0));
+    short.duration = 1.0;
+    recording.annotations = texts(vec![note("HI", over(0, 0)), short]);
     let mut viewer = Viewer::of(EXACT_VIEWER, recording);
     assert!(!viewer.player.is_complete());
 
@@ -506,7 +512,7 @@ fn the_playback_goes_on_after_the_last_event_until_the_last_annotation_ends() {
 fn an_annotation_does_not_make_the_playback_longer_than_the_duration() {
     let mut recording = recording(vec![output(0.0, "text")]);
     recording.duration = 2.0;
-    recording.annotations = vec![note("HI", over(0, 0))];
+    recording.annotations = texts(vec![note("HI", over(0, 0))]);
     let mut viewer = Viewer::of(EXACT_VIEWER, recording);
 
     viewer.play_to(1.5);
@@ -589,11 +595,11 @@ fn a_new_size_of_the_terminal_does_not_change_a_raw_playback() {
 fn a_recording_with_no_cells_plays_its_annotations() {
     let mut recording = recording(vec![output(0.0, "a\tb\r\n\u{1b}[5;5Hc")]);
     (recording.width, recording.height) = (0, 0);
-    recording.annotations = vec![
+    recording.annotations = texts(vec![
         note("up", AnnotationPosition::Above),
         note("HI", over(7, 7)),
         note("below", AnnotationPosition::Below),
-    ];
+    ]);
     let mut viewer = Viewer::of((10, 4), recording);
 
     viewer.play_to(2.0);
@@ -647,7 +653,7 @@ fn a_seek_back_shows_the_screen_before_a_later_output() {
         output(4.0, "\u{1b}[2J\u{1b}[Hsecond"),
         output(10.0, ""),
     ]);
-    recording.annotations = vec![note("HI", over(1, 0))];
+    recording.annotations = texts(vec![note("HI", over(1, 0))]);
     let mut viewer = Viewer::of(EXACT_VIEWER, recording);
     viewer.play_to(7.0);
     assert_eq!(viewer.rows()[..2], owned(&["second", ""]));
@@ -853,7 +859,7 @@ fn a_recording_whose_annotations_do_not_show_plays_its_raw_bytes() {
     before_the_start.start = -1.0;
     let mut no_time = note("x", over(0, 0));
     no_time.duration = 0.0;
-    recording.annotations = vec![before_the_start, no_time];
+    recording.annotations = texts(vec![before_the_start, no_time]);
     let mut player = Player::new(recording, 1.0, false, EXACT_VIEWER).expect("a player");
 
     assert_eq!(drawn(&mut player), "\u{1b}]0;title\u{7}a");

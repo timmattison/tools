@@ -218,7 +218,7 @@ fn video_note(annotation: &Annotation) -> Option<video_annotation::Annotation> {
     let AnnotationShape::Text(text) = &annotation.content.shape else {
         return None;
     };
-    Some(video_annotation::Annotation {
+    let note = video_annotation::TextAnnotation {
         start: annotation.start,
         duration: annotation.duration,
         text: text.text.clone(),
@@ -241,7 +241,8 @@ fn video_note(annotation: &Annotation) -> Option<video_annotation::Annotation> {
                 video_annotation::AnnotationTransition::Fade { seconds }
             }
         },
-    })
+    };
+    Some(video_annotation::Annotation::Text(note))
 }
 
 #[cfg(test)]

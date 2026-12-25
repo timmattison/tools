@@ -726,7 +726,7 @@ fn css_hex((red, green, blue): (u8, u8, u8)) -> String {
 #[cfg(test)]
 mod tests {
     use super::render_page;
-    use termvideo::annotation::{Annotation, AnnotationTransition};
+    use termvideo::annotation::{Annotation, AnnotationTransition, TextAnnotation};
     use termvideo::{Chapter, Event, EventType};
 
     use crate::Recording;
@@ -1048,6 +1048,14 @@ console.log(String(player.pausedAt));
         recording
     }
 
+    /// The text annotation at `index` of `recording`, to change it.
+    fn text_note(recording: &mut Recording, index: usize) -> &mut TextAnnotation {
+        match &mut recording.annotations[index] {
+            Annotation::Text(note) => note,
+            Annotation::Highlight(other) => panic!("not a text: {other:?}"),
+        }
+    }
+
     #[test]
     fn annotations_serialize_to_the_contract_json() {
         let recording = recording_with_annotations();
@@ -1237,9 +1245,9 @@ console.log(JSON.stringify({
     fn the_player_places_and_fades_the_annotations_under_node() {
         let mut recording = recording_with_annotations();
         // The order of the contract JSON: overlay, above, below.
-        recording.annotations[0].text = LABEL_CAFE.to_string();
-        recording.annotations[1].text = LABEL_SCRIPT_END.to_string();
-        recording.annotations[2].text = LABEL_JAPANESE.to_string();
+        text_note(&mut recording, 0).text = LABEL_CAFE.to_string();
+        text_note(&mut recording, 1).text = LABEL_SCRIPT_END.to_string();
+        text_note(&mut recording, 2).text = LABEL_JAPANESE.to_string();
         let lines = run_node(&recording, ANNOTATION_EPILOGUE);
         let seen: serde_json::Value = serde_json::from_str(&lines[0]).expect("json line");
 
@@ -1308,9 +1316,9 @@ console.log(JSON.stringify({
         let mut recording = recording_with_annotations();
         // The overlay annotation lasts 1 s, from 1 s to 2 s, with a fade of 5 s.
         recording.annotations.truncate(1);
-        recording.annotations[0].start = 1.0;
-        recording.annotations[0].duration = 1.0;
-        recording.annotations[0].transition = AnnotationTransition::Fade { seconds: 5.0 };
+        text_note(&mut recording, 0).start = 1.0;
+        text_note(&mut recording, 0).duration = 1.0;
+        text_note(&mut recording, 0).transition = AnnotationTransition::Fade { seconds: 5.0 };
         let epilogue = r#"
 const element = document.getElementById('terminal').children[0].children[0];
 for (const time of [1.25, 1.5, 1.75]) {
@@ -1327,8 +1335,8 @@ for (const time of [1.25, 1.5, 1.75]) {
     fn the_player_keeps_running_until_the_last_annotation_ends_under_node() {
         let mut recording = recording_with_annotations();
         recording.annotations.truncate(1);
-        recording.annotations[0].start = 1.0;
-        recording.annotations[0].duration = 2.0;
+        text_note(&mut recording, 0).start = 1.0;
+        text_note(&mut recording, 0).duration = 2.0;
         recording.events.push(Event {
             time: 1.0,
             event_type: EventType::Output,
@@ -1351,8 +1359,8 @@ console.log(String(player.isPlaying));
     fn the_player_stops_at_the_duration_when_an_annotation_ends_after_it_under_node() {
         let mut recording = recording_with_annotations();
         recording.annotations.truncate(1);
-        recording.annotations[0].start = 1.0;
-        recording.annotations[0].duration = 12.0;
+        text_note(&mut recording, 0).start = 1.0;
+        text_note(&mut recording, 0).duration = 12.0;
         // The recording lasts 10 s, and the annotation ends at 13 s.
         let epilogue = r#"
 player.isPlaying = true;
@@ -1372,8 +1380,8 @@ console.log(String(player.isPlaying));
         let mut recording = recording_with_annotations();
         recording.duration = 3.0;
         recording.annotations.truncate(1);
-        recording.annotations[0].start = 1.0;
-        recording.annotations[0].duration = 2.0;
+        text_note(&mut recording, 0).start = 1.0;
+        text_note(&mut recording, 0).duration = 2.0;
         for time in [0.0, 1.0] {
             recording.events.push(Event {
                 time,
