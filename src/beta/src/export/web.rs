@@ -994,6 +994,12 @@ const FitAddon = {
 };
 const requestAnimationFrame = () => 0;
 const pako = {};
+// The layer `className` of the terminal. A layer that does not exist gives an
+// empty element, thus a test fails at its assertion.
+function terminalLayer(className) {
+    const layers = document.getElementById('terminal').children;
+    return layers.find((layer) => layer.className === className) || makeElement('div');
+}
 "#;
 
     /// Print the markers, click the second one, and print where the player stands.
@@ -1386,14 +1392,14 @@ console.log(String(player.pausedAt));
     /// the opacity and the visibility of each one at several times.
     ///
     /// The elements are, in the order of the printed arrays: the band above,
-    /// the overlay, and the band below.
+    /// the layer of the overlay texts, and the band below.
     const ANNOTATION_EPILOGUE: &str = r#"
 const host = document.getElementById('terminal');
 const container = host.parentNode;
 const bands = container.children;
 const above = bands.length === 3 ? bands[0].children : [];
 const below = bands.length === 3 ? bands[2].children : [];
-const overlay = host.children.length > 0 ? host.children[0].children : [];
+const overlay = terminalLayer('annotation-overlay').children;
 const elements = [above[0], overlay[0], below[0]];
 const read = (key) => elements.map((e) => (e ? e.style[key] : null));
 const rows = [0, 1, 1.625, 2, 4.25, 4.375, 5, 5.75, 6, 7].map((time) => {
@@ -1492,18 +1498,17 @@ console.log(JSON.stringify({
         recording
     }
 
-    /// Print the class and the style of each element over the terminal.
-    const OVERLAY_EPILOGUE: &str = r#"
-const [overlay] = document.getElementById('terminal').children;
-for (const { className, style } of overlay ? overlay.children : []) {
+    /// Print the class and the style of each element of the highlight layer.
+    const HIGHLIGHT_EPILOGUE: &str = r#"
+for (const { className, style } of terminalLayer('highlight-overlay').children) {
     console.log(JSON.stringify({ className, ...style }));
 }
 "#;
 
     /// The class and the style of each element that the page of `recording`
-    /// puts over the terminal.
-    fn overlay_elements(recording: &Recording) -> Vec<serde_json::Value> {
-        run_node(recording, OVERLAY_EPILOGUE)
+    /// puts into the highlight layer.
+    fn highlight_elements(recording: &Recording) -> Vec<serde_json::Value> {
+        run_node(recording, HIGHLIGHT_EPILOGUE)
             .iter()
             .map(|line| serde_json::from_str(line).expect("json line"))
             .collect()
@@ -1511,7 +1516,7 @@ for (const { className, style } of overlay ? overlay.children : []) {
 
     #[test]
     fn the_player_draws_each_highlight_over_its_region_under_node() {
-        let elements = overlay_elements(&recording_with_highlights(HIGHLIGHTS_JSON));
+        let elements = highlight_elements(&recording_with_highlights(HIGHLIGHTS_JSON));
         // The cell is 10 by 20 pixels, and the screen is 800 by 480 pixels.
         let hidden = serde_json::json!({"opacity": "0", "visibility": "hidden"});
         let mut expected = [
@@ -1567,7 +1572,7 @@ for (const { className, style } of overlay ? overlay.children : []) {
                 "color": "#ffd75f",
             });
             let list = serde_json::json!([highlight_json(&arrow)]).to_string();
-            let [element] = &overlay_elements(&recording_with_highlights(&list))[..] else {
+            let [element] = &highlight_elements(&recording_with_highlights(&list))[..] else {
                 panic!("{direction}: not one element")
             };
             assert_eq!(element["left"], left, "{direction}");
@@ -1592,7 +1597,7 @@ for (const { className, style } of overlay ? overlay.children : []) {
             (boxed(9, 2, 8, 3), "78px", "178px", "14px", "24px"),
         ] {
             let list = serde_json::json!([highlight_json(&region)]).to_string();
-            let [element] = &overlay_elements(&recording_with_highlights(&list))[..] else {
+            let [element] = &highlight_elements(&recording_with_highlights(&list))[..] else {
                 panic!("{region}: not one element")
             };
             let seen = ["left", "top", "width", "height"].map(|key| element[key].clone());
@@ -1606,7 +1611,8 @@ for (const { className, style } of overlay ? overlay.children : []) {
         let list = serde_json::json!([highlight_json(&rows)]).to_string();
         // The fade of 5 s lasts half the highlight, 1 s, thus 2 s has full opacity.
         let epilogue = r#"
-const { style } = document.getElementById('terminal').children[0].children[0];
+const [element = makeElement('div')] = terminalLayer('highlight-overlay').children;
+const { style } = element;
 for (const time of [0.5, 1.5, 2, 2.5, 3]) {
     player.seekTo(time);
     console.log(`${style.opacity} ${style.visibility}`);
@@ -1653,7 +1659,8 @@ console.log(size());
         let list = serde_json::json!([notes[0], notes[1], highlights[1]]).to_string();
         let epilogue = r#"
 const host = document.getElementById('terminal');
-const [box, text] = host.children[0].children;
+const [box = makeElement('div')] = terminalLayer('highlight-overlay').children;
+const [text] = terminalLayer('annotation-overlay').children.filter((e) => e.className === 'annotation');
 const [bandText] = host.parentNode.children[0].children;
 for (const width of [400, 1360]) {
     viewport.width = width;
@@ -1709,18 +1716,25 @@ for (const width of [460, 0]) {
     }
 
     #[test]
-    fn the_overlay_and_each_band_have_the_width_of_the_screen_under_node() {
+    fn each_layer_and_each_band_have_the_width_of_the_screen_under_node() {
+        let mut recording = recording_with_annotations();
+        let highlights = recording_with_highlights(HIGHLIGHTS_JSON).annotations;
+        recording.annotations.extend(highlights);
         let epilogue = r#"
 const host = document.getElementById('terminal');
 const [above, , below] = host.parentNode.children;
-const widths = () => [above, host.children[0], below].map((e) => e.style.width).join(' ');
+const layers = ['highlight-overlay', 'annotation-overlay'].map(terminalLayer);
+const widths = () => [above, ...layers, below].map((e) => e.style.width).join(' ');
 console.log(widths());
 viewport.width = 400;
 window.listeners.resize();
 console.log(widths());
 "#;
-        let lines = run_node(&recording_with_annotations(), epilogue);
-        assert_eq!(lines, vec!["800px 800px 800px", "400px 400px 400px"]);
+        let lines = run_node(&recording, epilogue);
+        assert_eq!(
+            lines,
+            ["800px 800px 800px 800px", "400px 400px 400px 400px"]
+        );
     }
 
     /// The declarations of the last CSS rule of `selector` in the styles of `page`.
@@ -1753,8 +1767,31 @@ console.log(widths());
     }
 
     #[test]
-    fn a_dim_area_goes_under_a_box_and_an_arrow_and_these_go_under_a_text_under_node() {
-        // In the order of the start: a text, an arrow, a row range, and a box.
+    fn a_text_of_a_band_goes_over_the_highlights_and_under_an_overlay_text() {
+        let html = page(&recording_with_annotations(), false);
+        let z_index = |selector: &str| -> u32 {
+            css_rule(&html, selector)
+                .split(';')
+                .find_map(|declaration| declaration.trim().strip_prefix("z-index:"))
+                .and_then(|value| value.trim().parse().ok())
+                .unwrap_or_else(|| panic!("the rule of {selector} has no z-index"))
+        };
+        let highlights = z_index(".highlight-overlay");
+        let band = z_index(".annotation-band");
+        let overlay = z_index(".annotation-overlay");
+        assert!(
+            highlights < band && band < overlay,
+            "highlights {highlights}, band {band}, overlay {overlay}"
+        );
+        // `z-index` has no effect on an element with no position.
+        let rule = css_rule(&html, ".annotation-band");
+        assert!(rule.contains("position: relative;"), "{rule}");
+    }
+
+    #[test]
+    fn the_highlights_and_the_overlay_texts_each_go_into_a_layer_under_node() {
+        // In the order of the start: an overlay text, an arrow, a row range, a
+        // box, a text above, and a text below.
         let notes: Vec<serde_json::Value> =
             serde_json::from_str(ANNOTATIONS_JSON).expect("valid json");
         let highlights: Vec<serde_json::Value> =
@@ -1762,20 +1799,27 @@ console.log(widths());
         let [rows, boxed, arrow] = &highlights[..] else {
             panic!("one highlight of each kind: {highlights:?}")
         };
-        let list = serde_json::json!([notes[0], arrow, rows, boxed]).to_string();
-        let elements = overlay_elements(&recording_with_highlights(&list));
-        let classes: Vec<&str> = elements
-            .iter()
-            .filter_map(|element| element["className"].as_str())
-            .collect();
+        let list =
+            serde_json::json!([notes[0], arrow, rows, boxed, notes[1], notes[2]]).to_string();
+        let epilogue = r#"
+const classes = (name) => terminalLayer(name).children.map((e) => e.className);
+const texts = terminalLayer('annotation-overlay').children.map((e) => e.textContent);
+console.log(JSON.stringify([classes('highlight-overlay'), classes('annotation-overlay'), texts]));
+"#;
+        let lines = run_node(&recording_with_highlights(&list), epilogue);
+        let seen: serde_json::Value = serde_json::from_str(&lines[0]).expect("json line");
+        // In the highlight layer, the row range is first, thus it is under the others.
         assert_eq!(
-            classes,
-            [
-                "highlight highlight-rows",
-                "highlight highlight-arrow",
-                "highlight highlight-box",
-                "annotation"
-            ]
+            seen,
+            serde_json::json!([
+                [
+                    "highlight highlight-rows",
+                    "highlight highlight-arrow",
+                    "highlight highlight-box"
+                ],
+                ["annotation"],
+                ["Watch the error on line 3"],
+            ])
         );
     }
 
@@ -1788,7 +1832,7 @@ console.log(widths());
         text_note(&mut recording, 0).duration = 1.0;
         text_note(&mut recording, 0).transition = AnnotationTransition::Fade { seconds: 5.0 };
         let epilogue = r#"
-const element = document.getElementById('terminal').children[0].children[0];
+const [element] = terminalLayer('annotation-overlay').children;
 for (const time of [1.25, 1.5, 1.75]) {
     player.seekTo(time);
     console.log(element.style.opacity);
