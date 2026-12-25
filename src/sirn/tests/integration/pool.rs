@@ -19,8 +19,7 @@
 //! Every fixture is a unique `tempfile::TempDir`, every server binds
 //! `127.0.0.1:0`, and every wait is bounded.
 
-mod common;
-use common::{http_get_with_timeout, stop, within_timeout};
+use crate::common::{http_get_with_timeout, stop, within_timeout};
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::net::TcpStream;
@@ -126,7 +125,7 @@ fn the_stop_message_is_true_when_a_worker_panicked() {
 /// worker. The pool has one worker, so the same worker serves the next request.
 /// `tiny_http` itself turns a closed-connection error into `Ok`, so this test
 /// guards the worker against a panic, not the `Err` path of the handler.
-/// `a_handler_error_leaves_the_worker_serving` in `src/httpfile/tests/pool.rs`
+/// `a_handler_error_leaves_the_worker_serving` in `src/httpfile/tests/integration/pool.rs`
 /// covers that path: its handler returns `Err`, and the worker answers the
 /// next request.
 #[test]

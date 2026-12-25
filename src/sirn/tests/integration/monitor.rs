@@ -5,8 +5,7 @@
 //! Parallel-safe: a unique `tempfile::TempDir` and an OS-assigned `127.0.0.1:0`
 //! port, so a concurrent second copy (e.g. a `bacon` loop) can't collide.
 
-mod common;
-use common::{http_get, stop, within_timeout, JOIN_TIMEOUT};
+use crate::common::{http_get, stop, within_timeout, JOIN_TIMEOUT};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{mpsc, Arc};
@@ -84,7 +83,7 @@ fn a_pool_that_ends_on_a_failure_still_stops_and_joins_the_monitor() {
         let routes = Arc::new(map);
         let server = Arc::new(tiny_http::Server::http("127.0.0.1:0").expect("bind ephemeral port"));
         // One release with no shutdown behind it is the event shape of a dead
-        // accept thread (see `tests/pool.rs`). tiny_http queues the release, so
+        // accept thread (see `pool.rs`). tiny_http queues the release, so
         // a worker sees it when it reaches `recv()`.
         server.unblock();
         let result = serve_until_the_pool_ends(server, Arc::clone(&routes));

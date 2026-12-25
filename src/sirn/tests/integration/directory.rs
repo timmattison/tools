@@ -7,8 +7,7 @@
 //! because on macOS `TempDir` lives under `/var` (a symlink to `/private/var`),
 //! and directory-mode path confinement compares against the canonical root.
 
-mod common;
-use common::{http_get, start_dir, stop};
+use crate::common::{http_get, start_dir, stop};
 
 #[test]
 fn root_request_returns_listing_with_entries() {

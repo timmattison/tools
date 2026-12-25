@@ -1,13 +1,4 @@
-#![allow(
-    dead_code,
-    reason = "shared test helpers: each test binary compiles this module independently and may not use every helper"
-)]
 //! Shared HTTP helpers for the `sirn` integration tests.
-//!
-//! This lives in a `tests/` SUBDIRECTORY, so it is a shared module compiled into
-//! each test binary that `mod common;`s it — not a test binary of its own. Each
-//! binary compiles this module independently and may not use every helper, so the
-//! top-level `#![allow(dead_code)]` keeps `-D warnings` happy.
 //!
 //! A raw HTTP/1.0 client over `std::net::TcpStream` exercises the server with no
 //! async/reqwest dependency. Callers bind on `127.0.0.1:0` (OS-assigned ephemeral

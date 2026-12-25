@@ -6,8 +6,7 @@
 //! filename. The `start`/`stop`/`http_get` helpers live in the shared
 //! [`common`] module so they can also back the `monitor` integration test.
 
-mod common;
-use common::{http_get, http_get_with_timeout, start, stop};
+use crate::common::{http_get, http_get_with_timeout, start, stop};
 
 #[test]
 fn existing_file_serves_bytes_content_type_and_length() {
