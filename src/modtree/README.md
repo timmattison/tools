@@ -21,7 +21,8 @@ one string literal, for example `concat!(env!("OUT_DIR"), "/x.rs")`, also counts
 does not hold a file whose name only a macro knows.
 
 A file that cannot be read, a file that does not parse, and a `mod` item with no file are errors. None of
-them means "no test" or "no more files". An included file can hold an expression, thus it must only split into tokens.
+them means "no test" or "no more files". A `mod` item or an `include!` in a macro call, for example in `cfg_if!`,
+can have no file, and that is not an error. An included file can hold an expression, thus it must only split into tokens.
 
 ## Why
 
