@@ -383,7 +383,7 @@ fn installed_rows(installed: &InstalledPlugins) -> Element {
         }
         div {
             for failed in &installed.failed {
-                div { key: "{failed.folder.display()}", {failed_row(&failed.folder, &failed.reason)} }
+                div { key: "{failed.folder.display()}", {failed_row(&failed.folder, &failed.reason, rsx! {})} }
             }
         }
     }
@@ -391,16 +391,19 @@ fn installed_rows(installed: &InstalledPlugins) -> Element {
 
 /// The row of a development `folder`: its plugin with the path, the installed
 /// plugin whose place it takes, and the reason of a change that did not load. A
-/// folder with no plugin has the row of a folder that did not load.
+/// folder with no plugin has the row of a folder that did not load, with the path.
 fn development_row(installed: &InstalledPlugins, folder: &DevelopmentFolder) -> Element {
     let failure = folder.failure.as_deref();
+    let path = rsx! {
+        p { class: "edit-hint plugin-text", "{DEVELOPMENT_FOLDER} {folder.folder.display()}" }
+    };
     let Some(plugin) = &folder.plugin else {
-        return failed_row(&folder.folder, failure.unwrap_or_default());
+        return failed_row(&folder.folder, failure.unwrap_or_default(), path);
     };
     let replaced = installed.replaced_by(plugin);
     let replaced = replaced.map(|replaced| replaced.manifest.version().to_string());
     let notes = rsx! {
-        p { class: "edit-hint plugin-text", "{DEVELOPMENT_FOLDER} {folder.folder.display()}" }
+        {path}
         if let Some(version) = replaced {
             p { class: "edit-hint", "{REPLACES} {version}." }
         }
@@ -425,12 +428,13 @@ fn plugin_row(plugin: &LoadedPlugin, notes: Element) -> Element {
     }
 }
 
-/// The row of a `folder` that did not load, with the `reason`.
-fn failed_row(folder: &Path, reason: &str) -> Element {
+/// The row of a `folder` that did not load, with `notes` above the `reason`.
+fn failed_row(folder: &Path, reason: &str, notes: Element) -> Element {
     rsx! {
         div { class: "plugin", title: "{folder.display()}",
             span { class: "plugin-name", "{folder_name(folder)}" }
             span { class: "plugin-facts", {DID_NOT_LOAD} }
+            {notes}
             p { class: "plugin-failure plugin-text", "{reason}" }
         }
     }
