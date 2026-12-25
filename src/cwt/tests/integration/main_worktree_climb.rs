@@ -1,6 +1,6 @@
 //! What `--main` does when the user's directory is the main worktree itself.
 //!
-//! `family-main-worktree.rs` proves which repository answers the first press of
+//! `family_main_worktree.rs` proves which repository answers the first press of
 //! `wtm`: the one the user stands in. These tests prove what the next press
 //! does. A user standing at the top of their main worktree has asked to go up,
 //! so `--main` climbs to the repository that holds theirs and takes its main

@@ -5,7 +5,7 @@
 //!
 //! This is where `--main` parts from a plain name. A name the home repository
 //! cannot answer falls back to the parent repository, which is what
-//! `family-navigation.rs` proves. `--main` does not fall back: a repository with
+//! `family_navigation.rs` proves. `--main` does not fall back: a repository with
 //! no `main` and no `master` has no main worktree, and sending the user to a
 //! sibling's main worktree is not the shortcut they asked for.
 
