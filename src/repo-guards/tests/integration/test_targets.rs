@@ -380,6 +380,37 @@ fn the_report_names_each_fault_and_its_fix() {
     assert!(clean.contains("1 members read"), "{clean}");
 }
 
+#[test]
+fn the_fix_of_a_lost_file_gives_the_mod_line_that_rustc_accepts() {
+    for (file, fix) in [
+        ("tests/integration/orphan.rs", "Fix: add `mod orphan;` to"),
+        // rustc reads `helpers/mod.rs` for `mod helpers;`.
+        (
+            "tests/integration/helpers/mod.rs",
+            "Fix: add `mod helpers;` to",
+        ),
+        // rustc does not read `b-c.rs` for `mod b_c;`.
+        (
+            "tests/integration/b-c.rs",
+            "Fix: rename `tests/integration/b-c.rs` to `b_c.rs`, and then add `mod b_c;` to",
+        ),
+        (
+            "tests/integration/d-e/mod.rs",
+            "Fix: rename `tests/integration/d-e` to `d_e`, and then add `mod d_e;` to",
+        ),
+    ] {
+        let report = try_audit(
+            "",
+            &[LIBRARY, ("tests/integration/main.rs", TEST), (file, TEST)],
+            &[],
+        )
+        .expect("the guard gives a verdict");
+        assert_eq!(report.offenders().len(), 1, "{report}");
+        let report = report.to_string();
+        assert!(report.contains(fix), "no `{fix}` in:\n{report}");
+    }
+}
+
 /// The lowest count of members that a correct read of this workspace gives.
 const FEWEST_MEMBERS: usize = 100;
 
