@@ -262,7 +262,7 @@ enum StepEnd {
 /// names it in the message, and not the time that was left to it.
 ///
 /// [`run_until`] holds the rules of the run, including why gsw kills nothing
-/// at the deadline. This function maps how the run ended to the end of a step.
+/// at the deadline. [`step_end`] maps how the run ended to the end of a step.
 fn run_step(
     shell: &OsStr,
     command: &ShellCommand,
@@ -271,8 +271,20 @@ fn run_step(
     wait: Duration,
     deadline: Duration,
 ) -> StepEnd {
-    let name = command.name();
-    match run_until(shell, command, workdir, scratch, wait) {
+    step_end(
+        command.name(),
+        run_until(shell, command, workdir, scratch, wait),
+        deadline,
+    )
+}
+
+/// The end of a step of `name`, from how its run `ran`. This function maps how
+/// the run ended to the end of a step.
+///
+/// `deadline` is the deadline of the whole press, which a step that is still
+/// running names in its message.
+fn step_end(name: &str, ran: std::io::Result<Ran>, deadline: Duration) -> StepEnd {
+    match ran {
         Ok(Ran {
             ended: Ended::Exited(status),
             ..
@@ -339,8 +351,9 @@ mod outcome_tests {
 mod run_tests {
     use super::*;
     use crate::shell::stub_shell::{
-        alive, entries_of, kill_now, StubShell, GAVE_UP_WITHIN, HANG_SECONDS, PID_FILE, QUIET_HANG,
+        alive, entries_of, kill_now, StubShell, GAVE_UP_WITHIN, QUIET_HANG,
     };
+    use crate::shell::{run_command, start_run};
     use std::sync::mpsc::channel;
     use std::time::Instant;
 
@@ -418,28 +431,18 @@ mod run_tests {
 
     #[test]
     fn a_pull_request_command_still_running_at_the_deadline_starts_no_second_step() {
-        let stub = StubShell::new(&format!(
-            "case \"$2\" in\n  ggsp) echo $$ > {PID_FILE}\n    exec sleep {HANG_SECONDS} ;;\n  *) exit 0 ;;\nesac",
-        ));
-        let workdir = tempfile::tempdir().expect("tempdir");
-        let scratch = tempfile::tempdir().expect("tempdir");
-        let outcome = run_in(
-            stub.as_shell(),
-            &two_steps(),
-            workdir.path(),
-            scratch.path(),
-            QUIET_HANG,
-        );
+        let deadline = Duration::from_secs(4);
+        let mut ran = Vec::new();
+        let outcome = press(&two_steps(), deadline, Instant::now, |command, _| {
+            ran.push(command.name().to_owned());
+            StepEnd::StillRunning(IssueOutcome::unfinished(command.name(), &[], deadline))
+        });
         assert_eq!(
-            steps_run(&stub.runs()),
+            ran,
             [DEFAULT_PR_COMMAND],
             "a step that is still running must not hand the press to the next step",
         );
-        assert_eq!(
-            outcome.message(),
-            Some(format!("ggsp has not finished after {}s", QUIET_HANG.as_secs()).as_str()),
-        );
-        kill_now(stub.wait_for_pid());
+        assert_eq!(outcome.message(), Some("ggsp has not finished after 4s"));
     }
 
     /// The waits that [`press`] gives to the two steps of a press, when the
@@ -568,9 +571,7 @@ mod run_tests {
         // One run at a time is the rule, so a run that never ends holds the
         // key for the life of the session. Silence is the state the design
         // keeps for a command that does not exist, so a user cannot tell a
-        // stuck run from an unbound key. [`StubShell::new`] warms the script,
-        // so the bound below measures this code and not the first start of a
-        // file this process just wrote.
+        // stuck run from an unbound key. The bound below only catches a hang.
         let stub = StubShell::hanging();
         let workdir = tempfile::tempdir().expect("tempdir");
         let scratch = tempfile::tempdir().expect("tempdir");
@@ -607,25 +608,30 @@ mod run_tests {
         let stub = StubShell::hanging_after_saying("waiting for the server");
         let workdir = tempfile::tempdir().expect("tempdir");
         let scratch = tempfile::tempdir().expect("tempdir");
-        let outcome = run_in(
-            stub.as_shell(),
-            &default_steps(),
-            workdir.path(),
+        let command =
+            ShellCommand::new(None, DEFAULT_ISSUE_COMMAND).expect("the default names a command");
+        let run = start_run(
+            run_command(stub.as_shell(), &command, workdir.path()),
             scratch.path(),
-            QUIET_HANG,
+        )
+        .expect("start the run");
+        // The stub writes its words before its process ID, thus the words are
+        // in the file before the wait of zero starts.
+        let pid = stub.wait_for_pid();
+        let end = step_end(
+            command.name(),
+            run.collect(Duration::ZERO),
+            Duration::from_secs(4),
         );
-        let message = outcome
-            .message()
-            .expect("a run that never finishes must say so");
-        assert!(
-            message.contains("waiting for the server"),
-            "the words the command wrote before it hung must reach the screen: {message:?}",
+        kill_now(pid);
+        let StepEnd::StillRunning(outcome) = end else {
+            panic!("a step that hangs is still running at its deadline");
+        };
+        assert_eq!(
+            outcome.message(),
+            Some("ggs has not finished after 4s: waiting for the server"),
+            "the words the command wrote before it hung must reach the screen, after the timeout",
         );
-        assert!(
-            message.contains("has not finished"),
-            "the message must still name the timeout: {message:?}",
-        );
-        kill_now(stub.wait_for_pid());
     }
 
     #[test]
