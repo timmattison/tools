@@ -24,7 +24,7 @@ use faulte::vm::{SwapUsage, VmCounters};
 use occ::{SessionId, SessionRecord, SessionStatus};
 
 /// The real capture of `top -l 2 -s 2 -c d -n <kern.maxproc> -stats pid,faults`.
-const CAPTURE: &str = include_str!("fixtures/top-l2-cd.txt");
+const CAPTURE: &str = include_str!("../fixtures/top-l2-cd.txt");
 
 /// The account that runs the tests.
 const VIEWER: Uid = Uid::new(501);

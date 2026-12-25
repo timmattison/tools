@@ -1,9 +1,10 @@
 //! The memory budget of the history, measured against the allocator.
 //!
-//! This file holds exactly one `#[test]`. The global allocator below counts the
-//! live bytes of the whole process, so a second test that runs on another
-//! thread would add its own bytes to the count. Three worst cases run one after
-//! the other inside that one test, each on a new history.
+//! The global allocator below counts the live bytes of the whole process, and
+//! each other test of this binary runs on a thread of that process. Thus the one
+//! test of this file runs its body in a child process, where no other test runs.
+//! Three worst cases run one after the other inside that body, each on a new
+//! history.
 //!
 //! The sizes of the first two cases are the sizes that the design states. They
 //! are no larger, because the Mac that runs this test is short of memory. The
@@ -22,6 +23,10 @@ use faulte::pid::{Pid, Uid};
 use faulte::ranking::{ClaudeTotal, ClaudeView, RankedRow, Ranking, Skipped};
 use faulte::render::Accounts;
 use faulte::vm::{SwapUsage, VmDelta};
+use gitscratch::testing::{child_ran, run_child_half};
+
+/// The variable that tells the test that it runs as the child.
+const CHILD_MARKER: &str = "FAULTE_HISTORY_BUDGET_CHILD";
 
 /// The bytes that are allocated now and not yet freed.
 static LIVE_BYTES: AtomicUsize = AtomicUsize::new(0);
@@ -179,6 +184,19 @@ fn run_case(frames: usize, rows: usize, command_bytes: usize) -> usize {
 /// and a long run of frames with no row.
 #[test]
 fn worst_cases_stay_inside_the_budget() {
+    if std::env::var_os(CHILD_MARKER).is_none() {
+        let outcome = run_child_half(
+            "history_budget::worst_cases_stay_inside_the_budget",
+            |child| {
+                child.env(CHILD_MARKER, "1");
+            },
+        );
+        if let Err(report) = outcome {
+            panic!("{report}");
+        }
+        return;
+    }
+
     let many_rows = run_case(MANY_ROWS_FRAMES, MANY_ROWS, MANY_ROWS_COMMAND_BYTES);
     let long_commands = run_case(LONG_COMMAND_FRAMES, LONG_COMMAND_ROWS, LONG_COMMAND_BYTES);
     let small_frames = run_case(SMALL_FRAMES, 0, 0);
@@ -186,4 +204,5 @@ fn worst_cases_stay_inside_the_budget() {
         "peak live bytes: many rows {many_rows}, long commands {long_commands}, \
          small frames {small_frames}"
     );
+    child_ran();
 }

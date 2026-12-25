@@ -3988,6 +3988,7 @@ dependencies = [
  "clap",
  "comfy-table",
  "crossterm",
+ "gitscratch",
  "libc",
  "occ",
  "portable-pty",
@@ -4197,7 +4198,6 @@ dependencies = [
  "anyhow",
  "buildinfo",
  "clap",
- "gitscratch",
  "rand 0.9.5",
 ]
 
