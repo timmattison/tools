@@ -37,8 +37,7 @@ pub struct FolderWatch {
     /// Gets a notice for each change.
     changes: Sender<()>,
     seen: Receiver<()>,
-    /// One watcher for each folder, because one watcher mixes up the modes of a
-    /// folder that is inside another one.
+    /// The watcher of each folder whose watch did not fail.
     watchers: Vec<RecommendedWatcher>,
     /// The place of each folder at the last start.
     places: Vec<Option<Place>>,
