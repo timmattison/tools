@@ -24,14 +24,12 @@ use std::io::Write;
 use std::process;
 use std::process::{Command, Stdio};
 
-mod common;
-
-use common::pty::take_the_terminal_away;
-use common::{
+use crate::common::pty::take_the_terminal_away;
+use crate::common::{
     find, scan_cursor_movement, unreachable_path_dir, SIXEL_START, TERM_XTERM_256COLOR, TEST_IMAGE,
 };
 
-/// The name that this target puts in the unreachable `PATH` of its children.
+/// The name that this module puts in the unreachable `PATH` of its children.
 const TARGET_NAME: &str = "cursor-contract";
 
 /// The application program command that opens a Kitty graphics command.
@@ -317,7 +315,7 @@ fn kitty_key_list(bytes: &[u8]) -> Vec<String> {
 /// Make a command that runs `ic` through one display routine.
 ///
 /// The child gets no controlling terminal, which [`take_the_terminal_away`]
-/// states and holds for every target that wants it. Every probe of the size of
+/// states and holds for every module that wants it. Every probe of the size of
 /// the terminal therefore fails, and `ic` falls back to 80 columns by 24 rows
 /// and to a character cell of 10 pixels by 20. [`TERMINAL_ROWS`] and
 /// [`EXPECTED_ROWS`] hold those two fallbacks, and every expectation of this

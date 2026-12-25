@@ -18,12 +18,10 @@
 use std::io::Write;
 use std::process::{Command, Output, Stdio};
 
-mod common;
+use crate::common::pty::take_the_terminal_away;
+use crate::common::{find, unreachable_path_dir, MoshProcessTable, SIXEL_START, TEST_IMAGE};
 
-use common::pty::take_the_terminal_away;
-use common::{find, unreachable_path_dir, MoshProcessTable, SIXEL_START, TEST_IMAGE};
-
-/// The name that this target puts in the `PATH` of its children.
+/// The name that this module puts in the `PATH` of its children.
 const TARGET_NAME: &str = "protocol-override";
 
 /// The application program command that opens a Kitty graphics command.

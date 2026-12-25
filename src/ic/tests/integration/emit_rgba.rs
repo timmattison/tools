@@ -24,7 +24,7 @@
 //! # What each test builds
 //!
 //! Every run starts from a cleared environment and a `PATH` that reaches
-//! nothing, as the other targets of `ic` do. Each test writes its pictures
+//! nothing, as the other test modules of `ic` do. Each test writes its pictures
 //! into a directory of its own, named for the test, the process, a nanosecond
 //! stamp and a count of the directories of the process, so two tests or two
 //! concurrent runs of this file never share a file.
@@ -35,15 +35,13 @@ use std::process::Command;
 
 use image::Rgba;
 
-mod common;
-
-use common::emit::{
+use crate::common::emit::{
     emitted, pattern, rgba_len, run, run_with_input, Run, Scratch, BYTES_PER_PIXEL,
 };
-use common::pty::{run_with_terminal, Window};
-use common::{unreachable_path_dir, TERM_XTERM_256COLOR, TEST_IMAGE};
+use crate::common::pty::{run_with_terminal, Window};
+use crate::common::{unreachable_path_dir, TERM_XTERM_256COLOR, TEST_IMAGE};
 
-/// The name that this target puts in the unreachable `PATH` of its children.
+/// The name that this module puts in the unreachable `PATH` of its children.
 const TARGET_NAME: &str = "emit-rgba";
 
 /// The flag under test.

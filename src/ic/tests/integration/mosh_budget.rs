@@ -15,8 +15,8 @@
 //! <https://github.com/timmattison/tools/issues/480>, read one level up: a
 //! number that stands under the real cap draws a smaller picture than the
 //! session allows, and nothing says so. The sibling name `MOSH_IMAGES` is
-//! pinned already, because `will-display` states it on the real binary and
-//! asserts the refusal that it lifts. This target pins the third name the same
+//! pinned already, because `will_display` states it on the real binary and
+//! asserts the refusal that it lifts. This module pins the third name the same
 //! way.
 //!
 //! # What one run proves and what two runs prove
@@ -37,12 +37,10 @@
 use std::io::{Cursor, Write};
 use std::process::Stdio;
 
-mod common;
+use crate::common::pty::take_the_terminal_away;
+use crate::common::{find, MoshProcessTable};
 
-use common::pty::take_the_terminal_away;
-use common::{find, MoshProcessTable};
-
-/// The name that this target puts in the temporary directory of its `ps`.
+/// The name that this module puts in the temporary directory of its `ps`.
 const TARGET_NAME: &str = "mosh-budget";
 
 /// The terminal type that names a Kitty terminal.
@@ -59,7 +57,7 @@ const TRANSPORT_VARIABLE: &str = "MOSH_IMAGES";
 /// protocol that the transport carries.
 ///
 /// **This file states the name, and `termgfx` states it again.** That is the
-/// point of this target: the two spellings have to agree, and a run of the real
+/// point of this module: the two spellings have to agree, and a run of the real
 /// binary is the one place where a disagreement shows itself.
 const BUDGETS_VARIABLE: &str = "MOSH_IMAGE_BUDGETS";
 

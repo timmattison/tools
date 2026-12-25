@@ -66,12 +66,10 @@ use std::process::{ExitStatus, Stdio};
 use std::thread;
 use std::time::Duration;
 
-mod common;
+use crate::common::pty::{Pty, Window};
+use crate::common::{find, unreachable_path_dir, TEST_IMAGE};
 
-use common::pty::{Pty, Window};
-use common::{find, unreachable_path_dir, TEST_IMAGE};
-
-/// The name that this target puts in the unreachable `PATH` of its children.
+/// The name that this module puts in the unreachable `PATH` of its children.
 const TARGET_NAME: &str = "kitty-refusal";
 
 /// The terminal type that names a Kitty terminal, so the Kitty writer runs.

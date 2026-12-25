@@ -66,7 +66,7 @@ disallowed-methods = [
     # `termsize` holds the only read of a window this ban allows, and it says so
     # at the call site with an `#[expect]` and a reason. The other calls are a
     # different request. The pseudo-terminal helpers of the tests, in
-    # `src/ic/tests/common/pty.rs` and in `gitscratch::testing::pty`, send
+    # `src/ic/tests/integration/common/pty.rs` and in `gitscratch::testing::pty`, send
     # `TIOCSCTTY`, which reads no window and claims a controlling terminal for a
     # child.
     { path = "crossterm::terminal::size", reason = "call termsize::controlling_size or termsize::controlling_columns instead; a terminal that carries no window answers this call with Ok((0, 0)), and zero columns is not a width" },

@@ -1024,7 +1024,7 @@ const IC_INLINE_FILES: [&str; 2] = [
 
 /// The cargo call that holds the copy of the output of `ic` in the plugin
 /// tests to the real output.
-const IC_INLINE_CARGO_CALL: &str = "test -p ic --test emit-rgba";
+const IC_INLINE_CARGO_CALL: &str = "test -p ic --test integration";
 
 /// Write each of `files` into `dir`. The fake programs read none of them, so
 /// their text does not matter.
@@ -1057,7 +1057,7 @@ fn run_hook_with_fake_cargo_and_claude(dir: &Path) -> (HookRun, RecordedCalls) {
 /// the copy of the output of `ic` is stale. Without this block, a stale copy
 /// passes the commit and fails the next commit that stages a Rust file.
 #[test]
-fn staged_ic_inline_file_alone_runs_the_emit_rgba_tests() {
+fn staged_ic_inline_file_alone_runs_the_integration_tests_of_ic() {
     for staged in IC_INLINE_FILES {
         let dir = unique_fixture_dir();
         write_files(&dir, &[staged]);
@@ -1073,7 +1073,7 @@ fn staged_ic_inline_file_alone_runs_the_emit_rgba_tests() {
         assert_eq!(
             calls.arguments,
             [IC_INLINE_CARGO_CALL],
-            "staging {staged} must run the emit-rgba tests of ic: {output}"
+            "staging {staged} must run the integration tests of ic: {output}"
         );
         assert!(
             calls.git_lines.is_empty(),
@@ -1093,10 +1093,10 @@ fn is_workspace_test_call(args: &str) -> bool {
 }
 
 /// A commit that stages a Rust file and a file of `plugins/ic-inline` runs the
-/// workspace tests, which hold the emit-rgba tests of `ic`. The block of the
+/// workspace tests, which hold the integration tests of `ic`. The block of the
 /// plugin must then not run that target a second time.
 #[test]
-fn staged_ic_inline_file_with_rust_runs_the_emit_rgba_tests_once() {
+fn staged_ic_inline_file_with_rust_runs_the_integration_tests_of_ic_once() {
     let staged = IC_INLINE_FILES[0];
     let dir = unique_fixture_dir();
     write_fixture_package(&dir);
@@ -1121,7 +1121,7 @@ fn staged_ic_inline_file_with_rust_runs_the_emit_rgba_tests_once() {
             .arguments
             .iter()
             .any(|args| args == IC_INLINE_CARGO_CALL),
-        "the workspace tests hold the emit-rgba tests, so they must not run again: {:?}",
+        "the workspace tests hold the integration tests, so they must not run again: {:?}",
         calls.arguments
     );
 }
@@ -1242,7 +1242,7 @@ fn commit_then_stage_removal(dir: &Path, committed: &str, removal: Removal) {
 /// `--name-only` then prints only the new path, so a block that matches the
 /// old path misses the move.
 #[test]
-fn removed_ic_inline_file_runs_the_emit_rgba_tests() {
+fn removed_ic_inline_file_runs_the_integration_tests_of_ic() {
     let committed = IC_INLINE_FILES[0];
     for removal in each_removal("plugins/shared/fixture.png") {
         let dir = unique_fixture_dir();
@@ -1259,7 +1259,7 @@ fn removed_ic_inline_file_runs_the_emit_rgba_tests() {
         assert_eq!(
             calls.arguments,
             [IC_INLINE_CARGO_CALL],
-            "{removal:?} of {committed} must run the emit-rgba tests of ic: {output}"
+            "{removal:?} of {committed} must run the integration tests of ic: {output}"
         );
         assert!(
             calls.git_lines.is_empty(),
@@ -1702,7 +1702,7 @@ fn plugin_file_in_a_large_commit_runs_the_plugin_checks() {
 /// sorts before the filler, so under `pipefail` a trigger that reads the list
 /// from a pipe into `grep -q` runs no test for it.
 #[test]
-fn ic_inline_file_in_a_large_commit_runs_the_emit_rgba_tests() {
+fn ic_inline_file_in_a_large_commit_runs_the_integration_tests_of_ic() {
     let staged = IC_INLINE_FILES[0];
     let dir = unique_fixture_dir();
     write_files(&dir, &[staged]);
@@ -1715,7 +1715,7 @@ fn ic_inline_file_in_a_large_commit_runs_the_emit_rgba_tests() {
     assert_eq!(
         calls.arguments,
         [IC_INLINE_CARGO_CALL],
-        "{staged} in a large commit must run the emit-rgba tests of ic: {output}"
+        "{staged} in a large commit must run the integration tests of ic: {output}"
     );
 }
 

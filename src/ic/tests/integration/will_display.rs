@@ -47,12 +47,10 @@
 
 use std::process::Command;
 
-mod common;
+use crate::common::pty::{run_with_terminal, take_the_terminal_away, Window};
+use crate::common::{unreachable_path_dir, MoshProcessTable};
 
-use common::pty::{run_with_terminal, take_the_terminal_away, Window};
-use common::{unreachable_path_dir, MoshProcessTable};
-
-/// The name that this target puts in the unreachable `PATH` of its children.
+/// The name that this module puts in the unreachable `PATH` of its children.
 const TARGET_NAME: &str = "will-display";
 
 /// The window that the pseudo-terminal of [`run_with_terminal`] reports.

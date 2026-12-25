@@ -2,7 +2,7 @@
 //! pixel and shows one picture of the differences.
 //!
 //! Every run starts from a cleared environment and a `PATH` that reaches
-//! nothing, as the other targets of `ic` do, and with no terminal. Most tests
+//! nothing, as the other test modules of `ic` do, and with no terminal. Most tests
 //! read the picture through `--emit-rgba`, which gives the exact pixels. One
 //! test forces a protocol and a size, so a display run reads no terminal, and
 //! it reads the header that the run prints above the picture.
@@ -21,12 +21,10 @@ use std::process::Command;
 
 use image::{Rgba, RgbaImage};
 
-mod common;
+use crate::common::emit::{emitted, pattern, run, Emitted, Run, Scratch, BYTES_PER_PIXEL};
+use crate::common::{unreachable_path_dir, TERM_XTERM_256COLOR};
 
-use common::emit::{emitted, pattern, run, Emitted, Run, Scratch, BYTES_PER_PIXEL};
-use common::{unreachable_path_dir, TERM_XTERM_256COLOR};
-
-/// The name that this target puts in the unreachable `PATH` of its children.
+/// The name that this module puts in the unreachable `PATH` of its children.
 const TARGET_NAME: &str = "diff";
 
 /// The flag under test.

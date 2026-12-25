@@ -152,14 +152,14 @@ fi
 # stale copy. Without this block, such a commit passes, and the next commit
 # that stages a Rust file fails in a change that did not cause it.
 #
-# It runs the whole test target, not the one test by name: a filter that
-# matches no test passes, so a rename of the test would leave the block a
+# It runs the one test target of ic with no filter: a filter that matches no
+# test passes, so a rename of the test or of its module would leave the block a
 # no-op. The rust_gate_ran guard keeps a commit that touches Rust from running
 # the target twice, because the workspace tests hold it. The block reads
 # staged_paths_with_deletions, because the test names the old paths, so a
 # deletion or a move of a file of the plugin breaks it as an edit can.
 if [ "${rust_gate_ran:-}" != yes ] &&
     staged_path_matches '^plugins/ic-inline/'; then
-    echo "pre-commit: running cargo test -p ic --test emit-rgba"
-    without_git_environment cargo test -p ic --test emit-rgba
+    echo "pre-commit: running cargo test -p ic --test integration"
+    without_git_environment cargo test -p ic --test integration
 fi

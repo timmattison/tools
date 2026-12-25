@@ -29,14 +29,12 @@
 use std::io::Write;
 use std::process::{Command, Stdio};
 
-mod common;
-
-use common::pty::{Pty, Window};
-use common::{
+use crate::common::pty::{Pty, Window};
+use crate::common::{
     find, scan_cursor_movement, unreachable_path_dir, SIXEL_START, TERM_XTERM_256COLOR, TEST_IMAGE,
 };
 
-/// The name that this target puts in the unreachable `PATH` of its children.
+/// The name that this module puts in the unreachable `PATH` of its children.
 const TARGET_NAME: &str = "controlling-terminal";
 
 /// The byte that opens the raster attributes of a Sixel payload.

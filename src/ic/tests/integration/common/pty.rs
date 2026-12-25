@@ -5,7 +5,7 @@
 //! gives it a pseudo-terminal that the test holds the other end of. **Both keep
 //! the test off the terminal of whoever started the run**, because both put the
 //! child in a session of its own. They are here together for that reason: the
-//! choice between them is one choice, and a copy of either one in a target
+//! choice between them is one choice, and a copy of either one in a module
 //! would part company with this one on the day it changed.
 //!
 //! # Which one a test needs
@@ -18,15 +18,15 @@
 //! test reads the same verdict for less.
 //!
 //! A test that reads the bytes the child wrote to a terminal, or that answers
-//! the child as a terminal does, needs [`Pty`]. `controlling-terminal` gives the
+//! the child as a terminal does, needs [`Pty`]. `controlling_terminal` gives the
 //! child a terminal of a known size and reads the picture that `ic` drew for it.
-//! `kitty-refusal` stands where the terminal stands: it reads the question that
+//! `kitty_refusal` stands where the terminal stands: it reads the question that
 //! `ic` writes to the terminal and it writes the answer back.
 //!
 //! **A pseudo-terminal is scarce.** The machine holds a few hundred of them in
 //! all, which `kern.tty.ptmx_max` states, and every process on the machine
-//! shares that one number. The tests of one target run beside each other, so a
-//! target that opens one for each test asks for more of them than the machine
+//! shares that one number. The tests of one binary run beside each other, so a
+//! binary that opens one for each test asks for more of them than the machine
 //! has left, and [`Pty::open`] then fails with `ENXIO`. A test asks for one when
 //! it reads one, and it asks for none when it does not.
 //!
@@ -46,7 +46,7 @@
 //!
 //! The size arrives with the pseudo-terminal, so no second ioctl sets it and no
 //! window of the wrong size ever exists. The caller states that size, because a
-//! window of one size proves one thing to one target.
+//! window of one size proves one thing to one module.
 
 use std::io::Read;
 use std::os::unix::process::CommandExt;
@@ -199,13 +199,13 @@ impl Pty {
         assert_eq!(
             result,
             0,
-            "openpty must give a pseudo-terminal: {}. `Device not configured` here is the ceiling of `kern.tty.ptmx_max`, which every process of the machine shares, so a target that holds one pseudo-terminal for each of its concurrent tests runs a busy machine out of them",
+            "openpty must give a pseudo-terminal: {}. `Device not configured` here is the ceiling of `kern.tty.ptmx_max`, which every process of the machine shares, so a test binary that holds one pseudo-terminal for each of its concurrent tests runs a busy machine out of them",
             std::io::Error::last_os_error()
         );
 
         // Both ends close on the exec of a child that starts after this call.
         // `openpty` sets no such flag, so each end used to reach every child of
-        // every other test of the target, and each of those children held this
+        // every other test of the binary, and each of those children held this
         // pseudo-terminal open for as long as it ran. The machine holds a few
         // hundred pseudo-terminals in all, so a copy in a child that has no use
         // for it is a slot the next `openpty` cannot have. The child of this
@@ -330,7 +330,7 @@ impl Drop for Pty {
     /// Close both ends of the pseudo-terminal.
     ///
     /// A test that leaks a file descriptor for each run empties the table of
-    /// the process, and the runs of one target share one process.
+    /// the process, and the runs of one binary share one process.
     fn drop(&mut self) {
         // SAFETY: each descriptor came from the one `openpty` call of
         // [`Pty::open`], nothing else closes them, and `Drop` runs one time.

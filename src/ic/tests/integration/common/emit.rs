@@ -1,10 +1,10 @@
 //! The helpers of the tests that run `ic` over pictures that they make and read
 //! the JSON of `--emit-rgba`.
 //!
-//! `emit-rgba` and `diff` both write PNG files into a directory of their own,
+//! `emit_rgba` and `diff` both write PNG files into a directory of their own,
 //! run `ic` with no terminal, and read the pixels that the run printed. The
-//! helpers are here so a change lands one time. Each target still builds its
-//! own `ic(term)` command, because each target names its own unreachable `PATH`
+//! helpers are here so a change lands one time. Each module still builds its
+//! own `ic(term)` command, because each module names its own unreachable `PATH`
 //! directory.
 
 use std::fs;
@@ -34,7 +34,7 @@ pub struct Scratch {
 static SCRATCH_COUNT: AtomicU64 = AtomicU64::new(0);
 
 impl Scratch {
-    /// Make an empty directory for the test called `test` of the target called
+    /// Make an empty directory for the test called `test` of the module called
     /// `target`. The name holds both, the process, a nanosecond stamp, and the
     /// count of the directories that this process made before it.
     ///

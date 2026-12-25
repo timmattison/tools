@@ -46,12 +46,10 @@ use std::process::Stdio;
 use std::thread;
 use std::time::Duration;
 
-mod common;
+use crate::common::pty::{Pty, Window};
+use crate::common::{find, unreachable_path_dir, TEST_IMAGE};
 
-use common::pty::{Pty, Window};
-use common::{find, unreachable_path_dir, TEST_IMAGE};
-
-/// The name that this target puts in the unreachable `PATH` of its children.
+/// The name that this module puts in the unreachable `PATH` of its children.
 const TARGET_NAME: &str = "cell-size";
 
 /// The terminal type that names a Kitty terminal, so the Kitty writer runs and
@@ -63,7 +61,7 @@ const TARGET_NAME: &str = "cell-size";
 /// size, so a run under this name must still ask, and the trigger of the
 /// question must be the pixel size that the window reports. A run that draws
 /// nothing reads no cell and asks such a terminal nothing at all, which
-/// `src/ic/tests/will-display.rs` holds.
+/// `src/ic/tests/integration/will_display.rs` holds.
 const TERM_XTERM_KITTY: &str = "xterm-kitty";
 
 /// The window that the pseudo-terminal of these tests reports.
