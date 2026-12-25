@@ -146,13 +146,16 @@ impl PluginStore {
         let host = self.host;
         crate::commands::run_blocking(move || Ok(directory::load(&directory, limits.into(), host)))
             .await
-            .unwrap_or_else(|error| {
-                problem(format!(
-                "{error}. This is a bug in the editor, and its cause needs a debug session. No \
-                 fix is known."
-            ))
-            })
+            .unwrap_or_else(|error| problem(editor_bug(&error)))
     }
+}
+
+/// The text of a panic of the editor.
+pub(super) fn editor_bug(error: &NleError) -> String {
+    format!(
+        "{error}. This is a bug in the editor, and its cause needs a debug session. No fix is \
+         known."
+    )
 }
 
 /// Runs `work` of an install on a blocking thread, because it reads and writes

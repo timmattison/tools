@@ -1,11 +1,8 @@
 //! The tests of the watch. Each test has folders of its own.
 
 use std::fs;
-use std::path::Path;
 
-use notify::event::{
-    AccessKind, AccessMode, CreateKind, DataChange, EventKind, Flag, ModifyKind, RemoveKind,
-};
+use notify::event::{CreateKind, DataChange, Flag, ModifyKind, RemoveKind};
 use notify::Event;
 use tempfile::TempDir;
 use tokio::time::{interval, sleep, Instant};
@@ -184,7 +181,11 @@ async fn a_folder_that_always_changes_does_not_stop_the_reload() {
 fn a_folder_with_no_watch_gives_the_fact_and_the_next_step() {
     let error = notify::Error::new(notify::ErrorKind::MaxFilesWatch);
     let text = problem(Path::new("/build/日本語"), &error);
-    for part in ["/build/日本語", "limit reached", "start the editor again"] {
+    for part in [
+        "/build/日本語",
+        "limit reached",
+        "Then start the editor again",
+    ] {
         assert!(text.contains(part), "no {part} in {text}");
     }
 }
