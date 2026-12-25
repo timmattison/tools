@@ -1,8 +1,6 @@
 //! End-to-end tests of the command line of `chf`.
 
 // Stricter than the inherited `[workspace.lints]` set; see "Lint Configuration" in CLAUDE.md.
-#![deny(unsafe_code)]
-#![warn(clippy::pedantic)]
 
 use std::process::{Command, Stdio};
 

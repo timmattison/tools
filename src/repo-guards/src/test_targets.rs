@@ -88,7 +88,6 @@ impl AllowedPackage {
 
 /// The packages of this workspace that can have more than one test target.
 pub const ALLOWED_SPLIT_TESTS: &[AllowedPackage] = &[
-    AllowedPackage::issue_967("chf"),
     AllowedPackage::issue_967("cdva"),
     AllowedPackage::issue_967("thermal-watch"),
     AllowedPackage::issue_971("bm"),

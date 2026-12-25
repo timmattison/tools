@@ -7,8 +7,6 @@
 //! screen writes a second time is found with `count_of`.
 #![cfg(unix)]
 // Stricter than the inherited `[workspace.lints]` set; see "Lint Configuration" in CLAUDE.md.
-#![deny(unsafe_code)]
-#![warn(clippy::pedantic)]
 
 use std::ffi::OsStr;
 use std::io::{Read, Write};

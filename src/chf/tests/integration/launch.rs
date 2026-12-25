@@ -1,6 +1,4 @@
 //! Tests of the launch of `crap` through an interactive shell.
-#![deny(unsafe_code)]
-#![warn(clippy::pedantic)]
 
 use std::ffi::OsStr;
 use std::fs;
