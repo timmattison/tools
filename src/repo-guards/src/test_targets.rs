@@ -36,12 +36,27 @@
 //!   harness on each platform, and a file whose `mod` line is for one platform
 //!   counts as compiled.
 
+use std::collections::BTreeSet;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
+use serde_json::Value;
 use thiserror::Error;
+use walkdir::WalkDir;
 
-use crate::cargo::{workspace_members, MetadataError};
+use crate::cargo::{array_field, str_field, workspace_members, MetadataError};
+
+/// The directory of the test target of a package, relative to the package.
+const TEST_DIRECTORY: &str = "tests/integration";
+
+/// The root file of a target that has a directory of its own.
+const MAIN_FILE: &str = "main.rs";
+
+/// The kind that `cargo metadata` gives to an integration test.
+const TEST_KIND: &str = "test";
+
+/// The kind that `cargo metadata` gives to a binary.
+const BIN_KIND: &str = "bin";
 
 /// A package that can have more than one test target.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -129,8 +144,139 @@ impl Report {
 
 impl fmt::Display for Report {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{} members read", self.members_examined)
+        if self.is_compliant() {
+            return write!(
+                f,
+                "each package links one test target, and no empty test harness ({} members read)",
+                self.members_examined
+            );
+        }
+        for Offender { package, fault } in &self.offenders {
+            match fault {
+                Fault::SplitTests(names) => writeln!(
+                    f,
+                    "`{package}` has {} test targets: {}\n  \
+                     Fix: move the files into {TEST_DIRECTORY}/, and give each file a `mod` line \
+                     in {TEST_DIRECTORY}/{MAIN_FILE}. The tests of all files then run in one \
+                     process, thus no test can change the environment or the directory of that \
+                     process.",
+                    names.len(),
+                    names.join(", ")
+                ),
+                Fault::StaleEntry => writeln!(
+                    f,
+                    "`{package}` is in ALLOWED_SPLIT_TESTS, but it has no second test target\n  \
+                     Fix: remove the entry from src/repo-guards/src/test_targets.rs."
+                ),
+                Fault::NotCompiled(file) => writeln!(
+                    f,
+                    "`{package}` holds `{}`, which no test target compiles, thus its tests never \
+                     run\n  \
+                     Fix: add `mod {};` to the module above the file, for example to \
+                     {TEST_DIRECTORY}/{MAIN_FILE}, or remove the file.",
+                    file.display(),
+                    module_name(file)
+                ),
+                Fault::EmptyHarness(binary) => writeln!(
+                    f,
+                    "The binary `{binary}` of `{package}` has a test harness, but it holds no \
+                     test\n  \
+                     Fix: set `test = false` in its `[[bin]]` section. That section also needs \
+                     its `name` and its `path`."
+                ),
+                Fault::SilentTests(binary) => writeln!(
+                    f,
+                    "The binary `{binary}` of `{package}` holds a test, but `test = false` in its \
+                     `[[bin]]` section stops that test\n  \
+                     Fix: remove `test = false`, or move the test into the library of the package."
+                ),
+            }?;
+        }
+        Ok(())
     }
+}
+
+/// The name of the module that the file `file` holds.
+fn module_name(file: &Path) -> String {
+    file.file_stem()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .replace('-', "_")
+}
+
+/// The fields of a target that the guard reads.
+struct Target<'a> {
+    name: &'a str,
+    root: &'a Path,
+    /// True when `cargo test` builds the target with a test harness.
+    test: bool,
+}
+
+/// The targets of `package` whose kind is `kind`.
+fn targets<'a>(package: &'a Value, kind: &str) -> Result<Vec<Target<'a>>, MetadataError> {
+    const PATH: &str = "packages[].targets[]";
+    let mut found = Vec::new();
+    for target in array_field(package, "targets", "packages[]")? {
+        if !array_field(target, "kind", PATH)?
+            .iter()
+            .any(|name| name == kind)
+        {
+            continue;
+        }
+        found.push(Target {
+            name: str_field(target, "name", PATH)?,
+            root: Path::new(str_field(target, "src_path", PATH)?),
+            test: target.get("test").and_then(Value::as_bool).ok_or_else(|| {
+                MetadataError::MissingField {
+                    field: format!("{PATH}.test"),
+                }
+            })?,
+        });
+    }
+    Ok(found)
+}
+
+/// Each Rust file, relative to the package in `directory`, that lies in the
+/// directory of a test target and that no module tree of `tests` reaches.
+fn files_with_no_target(
+    directory: &Path,
+    tests: &[Target<'_>],
+) -> Result<Vec<PathBuf>, TestTargetsError> {
+    // Cargo gives a target `tests/main.rs` no directory of its own.
+    let shared = directory.join("tests");
+    let mut directories: BTreeSet<PathBuf> = tests
+        .iter()
+        .filter(|test| test.root.ends_with(MAIN_FILE))
+        .filter_map(|test| test.root.parent())
+        .filter(|parent| *parent != shared)
+        .map(Path::to_path_buf)
+        .collect();
+    directories.insert(directory.join(TEST_DIRECTORY));
+    directories.retain(|directory| directory.is_dir());
+    if directories.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let mut compiled = BTreeSet::new();
+    for test in tests {
+        compiled.append(&mut modtree::files(test.root)?);
+    }
+    let mut lost = Vec::new();
+    for test_directory in directories {
+        for entry in WalkDir::new(test_directory).sort_by_file_name() {
+            let path = entry?.into_path();
+            if path.is_dir() || path.extension().is_none_or(|extension| extension != "rs") {
+                continue;
+            }
+            let known = path
+                .canonicalize()
+                .is_ok_and(|path| compiled.contains(&path));
+            if !known {
+                lost.push(path.strip_prefix(directory).unwrap_or(&path).to_path_buf());
+            }
+        }
+    }
+    Ok(lost)
 }
 
 /// Audit the workspace at `repo_root` with [`ALLOWED_SPLIT_TESTS`].
@@ -153,9 +299,56 @@ pub fn audit_with(
     repo_root: &Path,
     allowed: &[AllowedPackage],
 ) -> Result<Report, TestTargetsError> {
-    let _ = allowed;
+    let members = workspace_members(repo_root)?;
+    if members.is_empty() {
+        return Err(TestTargetsError::NoMembers);
+    }
+
+    let mut offenders = Vec::new();
+    let mut split = BTreeSet::new();
+    for package in &members {
+        let name = str_field(package, "name", "packages[]")?;
+        let manifest = Path::new(str_field(package, "manifest_path", "packages[]")?);
+        let mut refuse = |fault| {
+            offenders.push(Offender {
+                package: name.to_owned(),
+                fault,
+            });
+        };
+
+        let tests = targets(package, TEST_KIND)?;
+        if tests.len() > 1 {
+            split.insert(name);
+            if !allowed.iter().any(|entry| entry.package == name) {
+                let mut names: Vec<String> =
+                    tests.iter().map(|test| test.name.to_owned()).collect();
+                names.sort();
+                refuse(Fault::SplitTests(names));
+            }
+        }
+        let directory = manifest.parent().unwrap_or(manifest);
+        for file in files_with_no_target(directory, &tests)? {
+            refuse(Fault::NotCompiled(file));
+        }
+        for binary in targets(package, BIN_KIND)? {
+            match (binary.test, modtree::holds_test(binary.root)?) {
+                (true, false) => refuse(Fault::EmptyHarness(binary.name.to_owned())),
+                (false, true) => refuse(Fault::SilentTests(binary.name.to_owned())),
+                (true, true) | (false, false) => {}
+            }
+        }
+    }
+    for entry in allowed {
+        if !split.contains(entry.package) {
+            offenders.push(Offender {
+                package: entry.package.to_owned(),
+                fault: Fault::StaleEntry,
+            });
+        }
+    }
+    offenders.sort();
     Ok(Report {
-        offenders: Vec::new(),
-        members_examined: workspace_members(repo_root)?.len(),
+        offenders,
+        members_examined: members.len(),
     })
 }
