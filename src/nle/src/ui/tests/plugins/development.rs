@@ -157,9 +157,11 @@ async fn a_broken_change_keeps_the_old_plugin_and_shows_the_reason() {
     assert!(window.html().contains(&row(NAME, "0.1.0")));
     let before = render_of(&window, loaded);
     home.break_plugin();
-    window.reloads_until(KEEPS).await;
+    // A look during the write finds an empty manifest, thus KEEPS can come before
+    // this reason.
+    window.reloads_until("`nam`").await;
     let page = window.html();
-    assert!(page.contains("`nam`"), "{page}");
+    assert!(page.contains(KEEPS), "{page}");
     assert!(page.contains(&row(NAME, "0.1.0")), "{page}");
     assert!(page.contains(&readout(FIXTURE_DURATION / 2.0)), "{page}");
     assert!(
