@@ -105,6 +105,34 @@ async fn the_watch_tells_of_a_link_with_a_new_target() {
     assert_change(&mut watch, "a file of the new target").await;
 }
 
+/// A build makes a new folder for each version, and points a link above the
+/// plugin at the last one.
+#[cfg(unix)]
+#[tokio::test]
+async fn the_watch_tells_of_a_link_above_the_folder_with_a_new_target() {
+    use std::os::unix::fs::symlink;
+
+    // `current` is a link to the link `links/stage`, and `links/stage` gets the new target.
+    for folder in ["links/stage/plugin", "current/plugin", "current"] {
+        let root = tempfile::tempdir().expect("a temporary folder");
+        for directory in ["links", "v1/plugin", "v2/plugin"] {
+            fs::create_dir_all(root.path().join(directory)).expect("the folders");
+        }
+        let stage = root.path().join("links/stage");
+        symlink("../v1", &stage).expect("a link");
+        symlink("links/stage/", root.path().join("current")).expect("a link");
+        let mut watch = FolderWatch::new(vec![root.path().join(folder)]);
+        start(&mut watch).await;
+
+        fs::remove_file(&stage).expect("no link");
+        symlink("../v2", &stage).expect("the new link");
+        assert_change(&mut watch, &format!("the new target above {folder}")).await;
+        start(&mut watch).await;
+        write(&root.path().join("v2/plugin/plugin.wasm"));
+        assert_change(&mut watch, &format!("a file of the new target of {folder}")).await;
+    }
+}
+
 /// A clean build deletes the target of a link, and makes it again later.
 #[cfg(unix)]
 #[tokio::test]
@@ -218,13 +246,14 @@ fn a_parent_that_comes_during_the_start_gives_a_notice() {
 #[test]
 fn a_directory_above_with_no_watch_does_not_stop_the_watch_of_the_folder() {
     let root = tempfile::tempdir().expect("a temporary folder");
-    let plugin = root.path().join("plugin");
+    let parent = root.path().canonicalize().expect("a real path");
+    let plugin = parent.join("plugin");
     fs::create_dir(&plugin).expect("the folder");
     let (changes, _seen) = tokio::sync::watch::channel(());
     let mut watched = Vec::new();
     let mut refused = AtEachWatch(|path: &Path| {
         watched.push(path.to_path_buf());
-        if path == root.path() {
+        if path == parent {
             let denied = io::Error::from(io::ErrorKind::PermissionDenied);
             return Err(notify::Error::io(denied));
         }
@@ -236,8 +265,11 @@ fn a_directory_above_with_no_watch_does_not_stop_the_watch_of_the_folder() {
         panic!("not one problem: {problems:?}");
     };
     for part in [
-        format!("cannot watch the directory {} (", root.path().display()),
-        format!("the development folder {} ", plugin.display()),
+        format!("cannot watch the directory {} (", parent.display()),
+        format!(
+            "when a build replaces the development folder {} ",
+            plugin.display()
+        ),
         "start the editor again".to_owned(),
     ] {
         assert!(problem.contains(&part), "no {part} in {problem}");
