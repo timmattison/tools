@@ -25,7 +25,7 @@ use crate::export::{ExportProgress, ExportRequest, ExportTarget, Theme};
 use crate::filters::fast_forward::{self, Acceleration, Mode};
 use crate::settings::PluginLimits;
 use crate::types::{ClipId, Seconds};
-use crate::ui::export::SaveDialog;
+use crate::ui::export::{ExportKind, SaveDialog};
 use std::num::NonZeroU32;
 
 mod plugins;
@@ -2123,6 +2123,39 @@ async fn each_kind_shows_its_own_controls() {
             "controls of {key} (Theme, FPS, Resolution, Optimize, Compress): {page}"
         );
     }
+}
+
+/// Decision D-863-1: only a web page draws the highlights. A video leaves them
+/// out, and the export bar says so.
+#[tokio::test]
+async fn the_export_bar_says_that_a_video_does_not_show_the_highlights() {
+    let notice = "<span class=\"export-notice\" role=\"status\">\
+                  A video does not show the highlights. Export a web page to show them.</span>";
+    let mut window = open_recording().await;
+    let add = window.add_annotation_button();
+    // The presets come after the Add Annotation button, and the arrow is the last.
+    let [_, _, _, _, _, _, _, _, _, _, _, _, _, _, arrow, ..] = window.load_buttons();
+    let [_, _, text, ..] = window.annotation_fields();
+    let shown = |window: &mut Window| {
+        ExportKind::ALL.map(|kind| {
+            window.choose(window.kind_select(), kind.key());
+            (kind, window.html().contains(notice))
+        })
+    };
+
+    window.type_into(text, "Build");
+    window.click(add);
+    assert_eq!(
+        shown(&mut window),
+        ExportKind::ALL.map(|kind| (kind, false))
+    );
+
+    window.click(arrow);
+    window.click(add);
+    assert_eq!(
+        shown(&mut window),
+        ExportKind::ALL.map(|kind| (kind, matches!(kind, ExportKind::Mp4 | ExportKind::Gif)))
+    );
 }
 
 #[tokio::test]
