@@ -12,7 +12,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use repo_guards::wait_bounds::{self, Report, WaitBoundsError};
+use repo_guards::wait_bounds::{self, Offender, Report, WaitBoundsError};
 use tempfile::TempDir;
 
 /// Writes `text` to `root/relative`, and makes the parent directories.
@@ -77,7 +77,19 @@ fn assert_clean(body: &str) {
     assert!(report.is_compliant(), "{body}\n{report}");
 }
 
+/// The verdict for a member that has `source` in a file below `src`, and one
+/// integration test with no wait.
+fn audit_source(source: &str) -> Report {
+    audit(&[
+        ("src/worker.rs", source),
+        ("tests/cli.rs", "#[test]\nfn nothing() {}\n"),
+    ])
+}
+
 const TWO_SECONDS: Duration = Duration::from_secs(2);
+
+/// A function that waits for an event for [`TWO_SECONDS`].
+const SHORT_WAIT: &str = "fn waits() { receiver.recv_timeout(Duration::from_secs(2)); }";
 
 // ---------------------------------------------------------------------------
 // The forms that the guard refuses.
@@ -187,6 +199,37 @@ fn a_short_deadline_is_refused() {
         "let deadline = Box::new(Instant::now() + Duration::from_secs(2));",
     ] {
         assert_literal(body, TWO_SECONDS);
+    }
+}
+
+#[test]
+fn a_short_deadline_from_an_instant_in_a_variable_is_refused() {
+    for wait in [
+        "while Instant::now() < end {}",
+        "if end <= Instant::now() { panic!(\"no line came\"); }",
+        "assert!(Instant::now() < end, \"no line came\");",
+        "receiver.recv_timeout(end - Instant::now());",
+        "receiver.recv_timeout(end.duration_since(Instant::now()));",
+        "receiver.recv_timeout(end.saturating_duration_since(Instant::now()));",
+        "receiver.recv_timeout(end.checked_duration_since(Instant::now()).unwrap());",
+        "let left = end.saturating_duration_since(Instant::now());\nreceiver.recv_timeout(left);",
+        "tokio::time::timeout_at(end, task).await;",
+        "until(end);",
+    ] {
+        let report = audit(&[
+            (
+                "tests/support/mod.rs",
+                "pub fn until(end: Instant) { while Instant::now() < end {} }\n",
+            ),
+            (
+                "tests/cli.rs",
+                &format!(
+                    "#[test]\nfn waits() {{\nlet start = Instant::now();\n\
+                     let end = start + Duration::from_secs(2);\n{wait}\n}}\n"
+                ),
+            ),
+        ]);
+        assert_eq!(found(&report), [(None, TWO_SECONDS)], "{wait}\n{report}");
     }
 }
 
@@ -420,19 +463,6 @@ fn a_constant_that_is_an_option_of_the_product_passes() {
 }
 
 #[test]
-fn only_the_files_below_tests_are_read() {
-    let report = audit(&[
-        (
-            "src/worker.rs",
-            "#[cfg(test)]\nmod tests {\n    fn waits() { r.recv_timeout(Duration::from_secs(2)); }\n}\n",
-        ),
-        ("tests/cli.rs", "#[test]\nfn nothing() {}\n"),
-    ]);
-    assert!(report.is_compliant(), "{report}");
-    assert_eq!(report.files(), [PathBuf::from("src/one/tests/cli.rs")]);
-}
-
-#[test]
 fn a_qualified_path_finds_the_item_of_its_module() {
     let report = audit(&[
         (
@@ -514,6 +544,137 @@ fn constants_of_one_name_that_subtract_each_other_give_a_verdict() {
 }
 
 // ---------------------------------------------------------------------------
+// The test code below `src`.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn a_short_limit_in_the_test_code_of_a_source_file_is_refused() {
+    for source in [
+        format!("#[cfg(test)]\nmod tests {{ {SHORT_WAIT} }}"),
+        format!("#[cfg(all(test, unix))]\nmod tests {{ {SHORT_WAIT} }}"),
+        format!("#[cfg(all(unix, test))]\nmod tests {{ {SHORT_WAIT} }}"),
+        format!("#[cfg(all(unix, all(test, not(miri))))]\nmod tests {{ {SHORT_WAIT} }}"),
+        format!("mod product {{\n#[cfg(test)]\nmod tests {{ {SHORT_WAIT} }}\n}}"),
+        format!("#[cfg(test)]\n{SHORT_WAIT}"),
+        format!("#[cfg(test)]\nimpl Reader {{ {SHORT_WAIT} }}"),
+        format!("#[cfg(test)]\ntrait Reader {{ {SHORT_WAIT} }}"),
+        format!("#[cfg(test)]\ncheck! {{ {SHORT_WAIT} }}"),
+        "#[cfg(test)]\nconst LINE_TIMEOUT: Duration = Duration::from_secs(2);".to_owned(),
+        "#[cfg(test)]\nstatic LINE_TIMEOUT: Duration = Duration::from_secs(2);".to_owned(),
+    ] {
+        let report = audit_source(&source);
+        let times: Vec<Duration> = report.offenders().iter().map(Offender::time).collect();
+        assert_eq!(times, [TWO_SECONDS], "{source}\n{report}");
+        assert_eq!(
+            report.offenders()[0].path(),
+            Path::new("src/one/src/worker.rs")
+        );
+    }
+}
+
+#[test]
+fn the_same_limit_outside_the_test_code_of_a_source_file_passes() {
+    for product in [
+        SHORT_WAIT.to_owned(),
+        format!("mod product {{ {SHORT_WAIT} }}"),
+        format!("#[cfg(unix)]\nmod product {{ {SHORT_WAIT} }}"),
+        format!("#[cfg(not(test))]\nmod product {{ {SHORT_WAIT} }}"),
+        format!("#[cfg(any(test, target_os = \"linux\"))]\nmod product {{ {SHORT_WAIT} }}"),
+        format!("#[cfg(feature = \"test\")]\nmod product {{ {SHORT_WAIT} }}"),
+        "const LINE_TIMEOUT: Duration = Duration::from_secs(2);".to_owned(),
+    ] {
+        let clean = format!("{product}\n#[cfg(test)]\nmod tests {{ fn nothing() {{}} }}\n");
+        let report = audit_source(&clean);
+        assert!(report.is_compliant(), "{clean}\n{report}");
+        assert!(
+            report
+                .files()
+                .contains(&PathBuf::from("src/one/src/worker.rs")),
+            "the guard did not read the test module: {report}"
+        );
+
+        // The guard sees the time in the test module of the same file.
+        let short = format!("{product}\n#[cfg(test)]\nmod tests {{ {SHORT_WAIT} }}\n");
+        let report = audit_source(&short);
+        let last = short.lines().count();
+        let lines: Vec<usize> = report.offenders().iter().map(Offender::line).collect();
+        assert_eq!(lines, [last], "{short}\n{report}");
+    }
+}
+
+#[test]
+fn a_test_module_in_a_file_of_its_own_is_read() {
+    let report = audit(&[
+        ("src/worker.rs", "mod product;\n#[cfg(test)]\nmod tests;\n"),
+        ("src/worker/product.rs", SHORT_WAIT),
+        (
+            "src/worker/tests.rs",
+            "mod support;\nfn waits() { receiver.recv_timeout(Duration::from_secs(3)); }\n",
+        ),
+        (
+            "src/worker/tests/support.rs",
+            "fn waits() { receiver.recv_timeout(Duration::from_secs(4)); }\n",
+        ),
+    ]);
+    assert_eq!(
+        found(&report),
+        [
+            (None, Duration::from_secs(3)),
+            (None, Duration::from_secs(4)),
+        ],
+        "{report}"
+    );
+    assert_eq!(
+        report.files(),
+        [
+            "src/one/src/worker.rs",
+            "src/one/src/worker/tests.rs",
+            "src/one/src/worker/tests/support.rs",
+        ]
+        .map(PathBuf::from)
+    );
+}
+
+#[test]
+fn an_integration_test_does_not_see_the_items_of_the_test_code_below_src() {
+    let report = audit(&[
+        (
+            "src/worker.rs",
+            "#[cfg(test)]\nmod tests {\n\
+             const LIMIT: Duration = Duration::from_secs(2);\n\
+             fn rests() { std::thread::sleep(LIMIT); }\n}\n",
+        ),
+        (
+            "tests/cli.rs",
+            "use one::LIMIT;\n#[test]\nfn waits() { receiver.recv_timeout(LIMIT); }\n",
+        ),
+    ]);
+    assert!(report.is_compliant(), "{report}");
+}
+
+/// A test of a state machine makes its instants from one read of the clock, and
+/// it gives them to the code under test. No wait has such a time.
+#[test]
+fn virtual_time_from_an_instant_in_a_variable_passes() {
+    for body in [
+        "schedule.on_change(start + Duration::from_secs(2));",
+        "for at in [start, start + Duration::from_secs(2)] { schedule.on_change(at); }",
+        "let clock = || start + Duration::from_secs(2);\nassert!(schedule.is_due(clock()));",
+        "let due = start + Duration::from_secs(2);\nassert_eq!(schedule.next(), due);",
+        "let due = start + Duration::from_secs(2);\nassert!(schedule.next() < due);",
+        "let due = start.checked_add(Duration::from_secs(2)).unwrap();\nschedule.on_change(due);",
+        "assert_eq!(schedule.left(start), (start + Duration::from_secs(2)) - start);",
+    ] {
+        let body = format!("let start = Instant::now();\n{body}");
+        assert_clean(&body);
+        let report = audit_source(&format!(
+            "#[cfg(test)]\nmod tests {{\nfn ticks() {{\n{body}\n}}\n}}\n"
+        ));
+        assert!(report.is_compliant(), "{body}\n{report}");
+    }
+}
+
+// ---------------------------------------------------------------------------
 // The refusals.
 // ---------------------------------------------------------------------------
 
@@ -525,6 +686,15 @@ fn a_workspace_with_no_test_file_refuses() {
         matches!(error, WaitBoundsError::NoTestFiles { members: 1 }),
         "{error}"
     );
+}
+
+#[test]
+fn a_workspace_whose_tests_are_all_below_src_gives_a_verdict() {
+    let report = audit(&[(
+        "src/worker.rs",
+        &format!("#[cfg(test)]\nmod tests {{ {SHORT_WAIT} }}\n"),
+    )]);
+    assert_eq!(found(&report), [(None, TWO_SECONDS)], "{report}");
 }
 
 #[test]
@@ -551,22 +721,42 @@ fn repo_root() -> PathBuf {
         .expect("resolve the repository root")
 }
 
+/// The files of the repository at `root` that `pattern` names, relative to it.
+fn rust_files(root: &Path, pattern: &str) -> Vec<PathBuf> {
+    glob::glob(root.join(pattern).to_str().expect("a UTF-8 path"))
+        .expect("a correct pattern")
+        .map(|path| {
+            path.expect("a readable path")
+                .strip_prefix(root)
+                .expect("a path of the repository")
+                .to_path_buf()
+        })
+        .collect()
+}
+
+/// Tells if a line of the file at `path` is the attribute of a test function.
+fn holds_a_test(path: &Path) -> bool {
+    let text = fs::read_to_string(path).expect("read a source file");
+    text.lines()
+        .map(str::trim_start)
+        .any(|line| line.starts_with("#[test]") || line.starts_with("#[tokio::test"))
+}
+
 #[test]
 fn no_wait_of_this_workspace_is_too_short() {
     let root = repo_root();
     let report = wait_bounds::audit(&root).expect("the audit reaches a verdict");
 
     // A clean report proves nothing when the audit did not read a test file.
-    let pattern = root.join("src/*/tests/*.rs");
-    let unread: Vec<PathBuf> = glob::glob(pattern.to_str().expect("a UTF-8 path"))
-        .expect("a correct pattern")
-        .map(|path| path.expect("a readable path"))
-        .filter(|path| {
-            let relative = path.strip_prefix(&root).expect("a path of the repository");
-            !report.files().iter().any(|read| read == relative)
-        })
+    let mut test_files = rust_files(&root, "src/*/tests/*.rs");
+    let below_src: Vec<PathBuf> = rust_files(&root, "src/*/src/**/*.rs")
+        .into_iter()
+        .filter(|path| holds_a_test(&root.join(path)))
         .collect();
-    assert!(!report.files().is_empty());
+    assert!(!test_files.is_empty() && !below_src.is_empty());
+    test_files.extend(below_src);
+    test_files.retain(|path| !report.files().contains(path));
+    let unread = test_files;
     assert!(unread.is_empty(), "the audit did not read {unread:?}");
 
     assert!(report.is_compliant(), "{report}");
