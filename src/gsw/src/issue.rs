@@ -587,18 +587,12 @@ mod run_tests {
             started.elapsed() < GAVE_UP_WITHIN,
             "the run must give up at its deadline rather than wait for the command",
         );
-        let message = outcome
-            .message()
-            .expect("a run that never finishes must say so");
-        assert!(
-            message.contains("ggs"),
-            "the message must name the command: {message:?}",
-        );
-        assert!(
-            message.contains("has not finished"),
-            "the message must name the timeout: {message:?}",
-        );
         kill_now(stub.wait_for_pid());
+        assert_eq!(
+            outcome.message(),
+            Some(format!("ggs has not finished after {}s", QUIET_HANG.as_secs()).as_str()),
+            "the message must name the command and the whole deadline, not the time that was left",
+        );
     }
 
     #[test]
