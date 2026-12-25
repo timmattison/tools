@@ -6,8 +6,6 @@
 //! contributes nothing to list. It must not be able to answer for another
 //! repository, and it must not be able to crash `cwt`.
 
-// Mirrors the crate-root attributes in src/main.rs; see "Lint Configuration" in CLAUDE.md.
-
 use std::path::{Path, PathBuf};
 
 use crate::support::{code, combined, cwt, git, stdout, Family};

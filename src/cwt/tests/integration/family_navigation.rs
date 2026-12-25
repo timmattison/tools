@@ -4,8 +4,6 @@
 //! parent repository, then the rest. `wtm` has to keep meaning "my repository's
 //! main branch" wherever the user is standing.
 
-// Mirrors the crate-root attributes in src/main.rs; see "Lint Configuration" in CLAUDE.md.
-
 use crate::support::{code, cwt, target_path, Family};
 
 #[test]

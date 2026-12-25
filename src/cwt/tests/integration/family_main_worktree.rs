@@ -9,8 +9,6 @@
 //! no `main` and no `master` has no main worktree, and sending the user to a
 //! sibling's main worktree is not the shortcut they asked for.
 
-// Mirrors the crate-root attributes in src/main.rs; see "Lint Configuration" in CLAUDE.md.
-
 use crate::support::{code, combined, cwt, target_path, Family};
 
 /// The exit code `cwt` uses when it finds no worktree.

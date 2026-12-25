@@ -6,7 +6,6 @@
 //! title here has no space, each wait is for one word, and a word that the
 //! screen writes a second time is found with `count_of`.
 #![cfg(unix)]
-// Stricter than the inherited `[workspace.lints]` set; see "Lint Configuration" in CLAUDE.md.
 
 use std::ffi::OsStr;
 use std::io::{Read, Write};

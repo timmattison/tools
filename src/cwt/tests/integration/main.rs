@@ -7,6 +7,7 @@
 //! The tests of all modules run as threads of one process, thus no test changes
 //! the environment or the directory of that process.
 
+// Mirrors the crate-root attributes in src/main.rs; see "Lint Configuration" in CLAUDE.md.
 #![deny(unsafe_code)]
 #![warn(clippy::pedantic)]
 

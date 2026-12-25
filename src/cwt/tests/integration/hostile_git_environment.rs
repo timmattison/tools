@@ -7,8 +7,6 @@
 //! `feature`. A leak then resolves to a real path in the decoy, not to a
 //! "not found" error. The path in the fixture is the control.
 
-// Mirrors the crate-root attributes in src/main.rs; see "Lint Configuration" in CLAUDE.md.
-
 use std::process::Stdio;
 
 use crate::common::{add_worktree, init_repo};

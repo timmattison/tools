@@ -1,7 +1,5 @@
 //! End-to-end tests of the command line of `chf`.
 
-// Stricter than the inherited `[workspace.lints]` set; see "Lint Configuration" in CLAUDE.md.
-
 use std::process::{Command, Stdio};
 
 /// The byte that starts each control sequence of a terminal.

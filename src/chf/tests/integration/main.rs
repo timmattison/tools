@@ -8,6 +8,7 @@
 //! environment or a process of its own thus starts this binary again, with
 //! `gitscratch::testing::run_child_half`.
 
+// Stricter than the inherited `[workspace.lints]` set; see "Lint Configuration" in CLAUDE.md.
 #![deny(unsafe_code)]
 #![warn(clippy::pedantic)]
 

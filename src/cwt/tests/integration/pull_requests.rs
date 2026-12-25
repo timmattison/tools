@@ -2,8 +2,6 @@
 //! each branch after the branch. These tests run the real binary against a stub
 //! `gh` that they put first on `PATH`, so no test ever talks to GitHub.
 
-// Mirrors the crate-root attributes in src/main.rs; see "Lint Configuration" in CLAUDE.md.
-
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::Output;

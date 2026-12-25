@@ -2,8 +2,6 @@
 //! below it as one family: the listing shows all of them, grouped by
 //! repository, and the cycling flags walk the whole family.
 
-// Mirrors the crate-root attributes in src/main.rs; see "Lint Configuration" in CLAUDE.md.
-
 use crate::support::{code, cwt, cwt_with_env, headings, parse_listing, stdout, Family};
 
 #[test]

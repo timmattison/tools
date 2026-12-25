@@ -2,8 +2,6 @@
 //! the end of its row. These tests run the real binary against real
 //! repositories.
 
-// Mirrors the crate-root attributes in src/main.rs; see "Lint Configuration" in CLAUDE.md.
-
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;

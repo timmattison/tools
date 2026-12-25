@@ -15,8 +15,6 @@
 //! `cwt` again in the path the first run printed, because a shortcut that lands
 //! the user where no worktree command works is a one-way trip.
 
-// Mirrors the crate-root attributes in src/main.rs; see "Lint Configuration" in CLAUDE.md.
-
 use std::path::{Path, PathBuf};
 
 use crate::support::{code, combined, cwt, parse_listing, stdout, target_path};

@@ -3,8 +3,6 @@
 //! own, and every name `cwt` prints has to select the worktree it was printed
 //! for.
 
-// Mirrors the crate-root attributes in src/main.rs; see "Lint Configuration" in CLAUDE.md.
-
 use std::path::{Path, PathBuf};
 
 use tempfile::TempDir;

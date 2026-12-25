@@ -15,8 +15,6 @@
 //! worktree they stand in. That is what keeps the first press of `wtm` in a
 //! child's feature worktree from skipping the child and landing on the parent.
 
-// Mirrors the crate-root attributes in src/main.rs; see "Lint Configuration" in CLAUDE.md.
-
 use crate::support::{code, combined, cwt, target_path, Nest};
 
 /// The exit code `cwt` uses when it finds no worktree.
