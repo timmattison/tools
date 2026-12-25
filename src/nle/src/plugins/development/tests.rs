@@ -296,6 +296,9 @@ fn a_name_that_two_folders_get_after_the_start_fails_in_both_until_it_is_correct
         versions(&corrected),
         some(&["time-dilation 0.1.0", "my-grid 0.1.0"])
     );
+    // The files of `a` never changed, thus its plugin did not load again.
+    assert_eq!(log(&corrected[0]), log(&first[0]));
+    assert_ne!(log(&corrected[1]), log(&first[1]));
     assert!(corrected.iter().all(|folder| folder.failure.is_none()));
 }
 
