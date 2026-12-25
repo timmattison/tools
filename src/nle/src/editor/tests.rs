@@ -53,6 +53,7 @@ fn project() -> EditProject {
         chapters: Vec::new(),
         annotations: Vec::new(),
         analyzers: Vec::new(),
+        renderers: Vec::new(),
     }
 }
 
@@ -438,6 +439,7 @@ fn three_clip_editor() -> Editor {
         chapters: Vec::new(),
         annotations: Vec::new(),
         analyzers: Vec::new(),
+        renderers: Vec::new(),
     };
     Editor::new(project, registry()).unwrap()
 }
@@ -778,10 +780,94 @@ fn the_edits_of_the_analyzers_change_their_list_and_each_one_is_one_undo_step() 
     }
 }
 
-/// A render can take many seconds, and an analyzer changes nothing in it. Thus
-/// an edit of an analyzer, its undo, and its redo keep the render of the project.
+fn renderer(name: &str) -> AppliedRenderer {
+    AppliedRenderer {
+        kind: FilterKind::new(name),
+        options: FilterOptions::new(),
+    }
+}
+
+/// The names of the renderers of the project of `editor`.
+fn renderer_names(editor: &Editor) -> String {
+    let renderers = editor.project().renderers.iter();
+    renderers.map(|renderer| renderer.kind.as_str()).collect()
+}
+
 #[test]
-fn an_edit_of_an_analyzer_keeps_the_render() {
+fn the_edits_of_the_renderers_change_their_list_and_each_one_is_one_undo_step() {
+    let mut editor = Editor::new(project(), registry()).unwrap();
+    let edits = [
+        (
+            Edit::AddRenderer {
+                renderer: renderer("a"),
+            },
+            "a",
+        ),
+        (
+            Edit::AddRenderer {
+                renderer: renderer("b"),
+            },
+            "ab",
+        ),
+        (
+            Edit::AddRenderer {
+                renderer: renderer("c"),
+            },
+            "abc",
+        ),
+        (Edit::MoveRenderer { from: 0, to: 2 }, "bca"),
+        (Edit::MoveRenderer { from: 2, to: 1 }, "bac"),
+        (
+            Edit::ReplaceRenderer {
+                index: 1,
+                renderer: renderer("d"),
+            },
+            "bdc",
+        ),
+        (Edit::RemoveRenderer { index: 0 }, "dc"),
+    ];
+    let mut before = vec![""];
+    for (edit, names) in &edits {
+        editor.apply(edit.clone()).unwrap();
+        assert_eq!(renderer_names(&editor), *names, "{edit:?}");
+        before.push(names);
+    }
+    before.pop();
+    while let Some(names) = before.pop() {
+        assert!(editor.undo());
+        assert_eq!(renderer_names(&editor), names);
+    }
+    for (edit, names) in &edits {
+        assert!(editor.redo().unwrap());
+        assert_eq!(renderer_names(&editor), *names, "{edit:?}");
+    }
+}
+
+#[test]
+fn an_edit_of_a_renderer_past_the_end_fails() {
+    let mut editor = Editor::new(project(), registry()).unwrap();
+    let renderer = renderer("a");
+    editor
+        .apply(Edit::AddRenderer {
+            renderer: renderer.clone(),
+        })
+        .unwrap();
+    for edit in [
+        Edit::RemoveRenderer { index: 1 },
+        Edit::ReplaceRenderer { index: 1, renderer },
+        Edit::MoveRenderer { from: 1, to: 0 },
+        Edit::MoveRenderer { from: 0, to: 1 },
+    ] {
+        assert_edit_error(editor.apply(edit));
+        assert_eq!(renderer_names(&editor), "a");
+    }
+}
+
+/// A render can take many seconds, and an analyzer or a renderer changes nothing
+/// in it. Thus an edit of one of them, its undo, and its redo keep the render of
+/// the project.
+#[test]
+fn an_edit_of_an_analyzer_or_of_a_renderer_keeps_the_render() {
     let mut editor = Editor::new(project(), registry()).unwrap();
     let render = editor.render().unwrap();
     let same = |editor: &Editor| Arc::ptr_eq(&editor.render().unwrap(), &render);
@@ -795,6 +881,18 @@ fn an_edit_of_an_analyzer_keeps_the_render() {
             analyzer: analyzer("b"),
         },
         Edit::RemoveAnalyzer { index: 0 },
+        Edit::AddRenderer {
+            renderer: renderer("a"),
+        },
+        Edit::AddRenderer {
+            renderer: renderer("b"),
+        },
+        Edit::MoveRenderer { from: 0, to: 1 },
+        Edit::ReplaceRenderer {
+            index: 0,
+            renderer: renderer("c"),
+        },
+        Edit::RemoveRenderer { index: 0 },
     ] {
         editor.apply(edit.clone()).unwrap();
         assert!(same(&editor), "{edit:?}");
@@ -1009,6 +1107,7 @@ fn edits_renders_and_undo_never_change_the_source() {
         chapters: Vec::new(),
         annotations: Vec::new(),
         analyzers: Vec::new(),
+        renderers: Vec::new(),
     };
     let mut editor = Editor::new(project, registry()).unwrap();
 
@@ -1341,82 +1440,205 @@ fn render_in_fades_the_hud_from_the_background_of_its_theme() {
 
 #[cfg(unix)]
 #[tokio::test]
-async fn a_web_page_or_a_video_fades_the_hud_from_the_background_of_the_export_theme() {
+async fn a_web_page_fades_the_hud_from_the_background_of_the_export_theme() {
     use crate::commands::tests::{finder_vars, home_with_beta_script};
     use crate::export::Theme;
 
-    let web = ExportTarget::Web {
-        theme: Theme::Dracula,
-        compress: false,
-    };
-    let video = |theme| ExportTarget::Video {
-        theme,
-        fps: None,
-        resolution: None,
-        optimize_web: false,
-    };
-    let cases = [
-        (
-            "a missing option, a web page",
-            None,
-            web.clone(),
-            "page.html",
-            "dracula",
-        ),
-        (
-            "a missing option, a video",
-            None,
-            video(Theme::Dracula),
-            "out.mp4",
-            "dracula",
-        ),
-        (
-            "a named option, a web page",
-            Some("monokai"),
-            web,
-            "page.html",
-            "dracula",
-        ),
-        (
-            "a named option, an auto video",
-            Some("dracula"),
-            video(Theme::Auto),
-            "out.mp4",
-            "auto",
-        ),
-    ];
     assert_ne!(
         hud_editor(None).render().unwrap(),
         hud_editor(Some("dracula")).render().unwrap(),
         "the theme must change the render, or the test proves nothing"
     );
     let home = home_with_beta_script(crate::export::tests::COPYING_BETA);
-    for (name, option, target, file_name, expected) in cases {
+    for option in [None, Some("monokai")] {
         let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join(file_name);
+        let file = dir.path().join("page.html");
         let request = ExportRequest {
             output_path: file.clone(),
-            target,
+            target: ExportTarget::Web {
+                theme: Theme::Dracula,
+                compress: false,
+            },
         };
 
         hud_editor(option)
-            .export_with(request, |_| {}, finder_vars(&home))
+            .export_with(request, |_| {}, Machine::with_vars(finder_vars(&home)))
             .await
             .unwrap();
 
         // The expected render takes the same round trip through a file, which
         // rounds the event times.
         let expected_file = dir.path().join("expected.json");
-        hud_editor(Some(expected))
+        hud_editor(Some("dracula"))
             .export(recording_request(&expected_file), |_| {})
             .await
             .unwrap();
         assert_eq!(
             Recording::load(&file).unwrap(),
             Recording::load(&expected_file).unwrap(),
-            "{name}"
+            "{option:?}"
         );
     }
+}
+
+/// `hud_editor`, with a terminal that has room for one box of the HUD. Thus the
+/// frames of its video are small.
+#[cfg(unix)]
+fn small_hud_editor(theme: Option<&str>) -> Editor {
+    let mut project = hud_editor(theme).project().clone();
+    for clip in &mut project.clips {
+        clip.source = Arc::new(Recording {
+            width: 12,
+            height: 6,
+            ..Recording::clone(&clip.source)
+        });
+    }
+    Editor::new(project, Arc::new(crate::filters::registry())).unwrap()
+}
+
+/// The frames that `export` gives to FFmpeg.
+#[cfg(unix)]
+async fn frames<F>(
+    theme: crate::export::Theme,
+    export: impl FnOnce(ExportRequest, Machine) -> F,
+) -> Vec<u8>
+where
+    F: std::future::Future<Output = Result<PathBuf, NleError>>,
+{
+    let machine = crate::export::video::tests::FakeMachine::that_keeps_frames();
+    let dir = tempfile::tempdir().unwrap();
+    let request = ExportRequest {
+        output_path: dir.path().join("out.mp4"),
+        // The frame at 1.6 s is in the middle of a fade of the HUD.
+        target: ExportTarget::Video {
+            theme,
+            fps: std::num::NonZeroU32::new(5),
+            resolution: None,
+            optimize_web: false,
+        },
+    };
+    let file = export(request, machine.machine()).await.unwrap();
+    std::fs::read(file).unwrap()
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_video_fades_the_hud_from_the_background_of_the_export_theme() {
+    use crate::export::{export_recording_with, Theme};
+
+    // The frames of a render whose HUD fades from the background of `hud`.
+    let drawn = |hud: &'static str, theme| {
+        let render = small_hud_editor(Some(hud)).render().unwrap();
+        frames(theme, move |request, machine| {
+            export_recording_with(
+                render,
+                PreparedRenderers::default(),
+                request,
+                |_| {},
+                machine,
+            )
+        })
+    };
+    for (option, theme, other) in [
+        (None, Theme::Dracula, "auto"),
+        (Some("monokai"), Theme::Dracula, "monokai"),
+        (Some("dracula"), Theme::Auto, "dracula"),
+    ] {
+        let expected = drawn(theme.as_str(), theme).await;
+        assert!(
+            drawn(other, theme).await != expected,
+            "the theme of the HUD must change the frames, or the test proves nothing"
+        );
+        let editor = small_hud_editor(option);
+        let exported = frames(theme, |request, machine| {
+            editor.export_with(request, |_| {}, machine)
+        });
+        assert!(exported.await == expected, "{option:?} in {theme:?}");
+    }
+}
+
+/// A project that names a plugin which is not there still exports to each file
+/// with no frame. A video fails before FFmpeg starts, thus the old file stays.
+#[cfg(unix)]
+#[tokio::test]
+async fn only_a_video_takes_the_renderers_of_the_project() {
+    use crate::commands::tests::{finder_vars, home_with_beta_script};
+    use crate::export::{video::tests::FakeMachine, Theme};
+
+    let mut editor = small_hud_editor(None);
+    let add = |name: &str| Edit::AddRenderer {
+        renderer: renderer(name),
+    };
+    editor.apply(add("plugin:gone")).unwrap();
+    let home = home_with_beta_script(crate::export::tests::COPYING_BETA);
+    let dir = tempfile::tempdir().unwrap();
+    for (name, target) in [
+        ("out.json", ExportTarget::Recording { compress: None }),
+        (
+            "page.html",
+            ExportTarget::Web {
+                theme: Theme::Auto,
+                compress: false,
+            },
+        ),
+    ] {
+        assert!(!target.takes_renderers(), "{name}");
+        let output_path = dir.path().join(name);
+        let request = ExportRequest {
+            output_path: output_path.clone(),
+            target,
+        };
+        let machine = Machine::with_vars(finder_vars(&home));
+        let written = editor.export_with(request, |_| {}, machine).await;
+        assert_eq!(written.unwrap(), output_path);
+    }
+
+    let video = dir.path().join("out.mp4");
+    std::fs::write(&video, "the old video").unwrap();
+    let target = crate::export::video::tests::four_frames(Theme::Auto);
+    assert!(target.takes_renderers());
+    let request = ExportRequest {
+        output_path: video.clone(),
+        target,
+    };
+    let reported = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let stages = Arc::clone(&reported);
+    let fake = FakeMachine::that_keeps_frames();
+    let result = editor
+        .export_with(
+            request.clone(),
+            move |stage| stages.lock().unwrap().push(stage),
+            fake.machine(),
+        )
+        .await;
+    let Err(NleError::RenderError(text)) = result else {
+        panic!("expected a RenderError, got {result:?}");
+    };
+    assert!(text.contains("no renderer plugin `gone`"), "{text}");
+    assert_eq!(*reported.lock().unwrap(), []);
+    assert_eq!(std::fs::read(&video).unwrap(), b"the old video");
+
+    // The same export runs after a load of the plugin.
+    let drawn = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let times = Arc::clone(&drawn);
+    let mut registry = RendererRegistry::new();
+    registry.register(
+        FilterKind::new("plugin:gone"),
+        Arc::new(move |_: &FilterOptions| {
+            let times = Arc::clone(&times);
+            Ok(Box::new(
+                move |canvas, view: &crate::renderers::FrameView<'_>| {
+                    times.lock().unwrap().push(view.time);
+                    Ok(canvas)
+                },
+            ))
+        }),
+    );
+    editor.set_renderers(Arc::new(registry));
+    let result = editor.export_with(request, |_| {}, fake.machine()).await;
+    assert_eq!(result.unwrap(), video);
+    let drawn = drawn.lock().unwrap();
+    assert_eq!(drawn.get(..3), Some(&[0.0, 0.25, 0.5][..]));
 }
 
 // Tests of `Editor::apply_renderable`.
@@ -1858,7 +2080,7 @@ async fn a_web_page_after_a_kept_render_fades_the_hud_from_the_background_of_the
     };
 
     editor
-        .export_with(request, |_| {}, finder_vars(&home))
+        .export_with(request, |_| {}, Machine::with_vars(finder_vars(&home)))
         .await
         .unwrap();
 
@@ -2074,6 +2296,7 @@ fn editor_with_clips(clips: Vec<Clip>) -> Editor {
         chapters: Vec::new(),
         annotations: Vec::new(),
         analyzers: Vec::new(),
+        renderers: Vec::new(),
     };
     Editor::new(project, registry()).unwrap()
 }
@@ -2091,6 +2314,7 @@ fn editor_on_one_track(clips: Vec<Clip>) -> Editor {
         chapters: Vec::new(),
         annotations: Vec::new(),
         analyzers: Vec::new(),
+        renderers: Vec::new(),
     };
     Editor::new(project, registry()).unwrap()
 }
@@ -2349,6 +2573,7 @@ fn render_editor(tracks: Vec<(u64, Vec<Clip>)>) -> Editor {
         }],
         annotations: Vec::new(),
         analyzers: Vec::new(),
+        renderers: Vec::new(),
     };
     Editor::new(project, Arc::new(crate::filters::registry())).unwrap()
 }
@@ -2444,6 +2669,7 @@ fn each_pair_of_cuts_on_a_grid_leaves_one_clip_that_plays() {
             chapters: Vec::new(),
             annotations: Vec::new(),
             analyzers: Vec::new(),
+            renderers: Vec::new(),
         };
         let times: Vec<f64> = (1..=GRID_END_MS)
             .map(|ms| start + f64::from(ms) / 1000.0)

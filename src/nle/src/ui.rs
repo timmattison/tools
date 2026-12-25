@@ -64,6 +64,7 @@ use clips::ClipsPanel;
 mod plugin_form;
 mod plugins;
 mod preview;
+mod renderers;
 use crate::plugins::store::PluginStore;
 use crate::preview::PreviewTheme;
 use color_scheme::ColorSchemePanel;
@@ -71,6 +72,7 @@ use keystroke_hud::KeystrokeHudPanel;
 use plugin_form::PluginFiltersPanel;
 use plugins::{use_plugins, Plugins, PluginsPanel};
 use preview::{use_rendered, use_transport, PreviewPane, RenderedState, Transport};
+use renderers::RenderersPanel;
 mod pauses;
 use pauses::{use_pause_tool, PauseTool, PausesPanel};
 mod timeline;
@@ -504,7 +506,7 @@ pub(crate) fn App() -> Element {
                 busy,
                 loaded,
                 on_step: take_step,
-                on_loaded: move |recording| match Document::open(recording, plugins.registry()) {
+                on_loaded: move |recording| match plugins.open(recording) {
                     Ok(document) => {
                         loaded.set(Some(document));
                         // A new recording starts at time zero, with the
@@ -538,7 +540,7 @@ pub(crate) fn App() -> Element {
                     button { class: "error-dismiss", onclick: move |_| error.set(None), "Dismiss" }
                 }
             }
-            PreviewPane { rendered, transport, theme }
+            PreviewPane { loaded, rendered, transport, theme }
             Timeline { loaded, rendered, analyses, transport, view, selection, pause_tool, banner: error }
             PropertiesPanel {
                 loaded,
@@ -817,6 +819,7 @@ fn PropertiesPanel(
                 // gets a new panel, with no edit and no search.
                 {rsx! { PluginFiltersPanel { key: "{serial}", loaded, plugins, on_result } }}
                 {rsx! { AnalyzersPanel { key: "{serial}", loaded, plugins, analyses, on_result } }}
+                {rsx! { RenderersPanel { key: "{serial}", loaded, plugins, on_result } }}
                 {rsx! { ChaptersPanel { key: "{serial}", loaded, on_result } }}
                 {rsx! { AnnotationsPanel { key: "{serial}", loaded, on_result } }}
             } else {

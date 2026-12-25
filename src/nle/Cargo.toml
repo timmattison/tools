@@ -25,8 +25,11 @@ termstate = { workspace = true }
 # The width of a character in terminal cells, for the runs of the screen model,
 # and for the width of a match that the redaction filter masks.
 unicode-width = { workspace = true }
-# The host of the WASM plugins: the filters and the analyzers.
+# The host of the WASM plugins: the filters, the analyzers, and the renderers.
 nle-plugins = { workspace = true }
+# The video export draws the frames in the process of the editor, because the
+# renderers draw on them.
+termvideo = { workspace = true }
 tempfile = { workspace = true }
 tokio = { workspace = true }
 # Every child process starts through childenv::command, because clippy.toml
@@ -38,6 +41,15 @@ chrono = { workspace = true }
 dirs = { workspace = true }
 # The redaction filter finds text with a regular expression.
 regex = { workspace = true }
+# The video export finds FFmpeg on a PATH that it builds.
+which = { workspace = true }
+# The download of a plugin from a URL. This is the feature list of `ufa`, for the
+# same reason: rustls reads a certificate in the same way on each platform. The
+# client also names rustls, because a build of the whole workspace turns the
+# other TLS backend on too.
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
+# The SHA-256 of the component of a downloaded plugin.
+sha2 = { workspace = true }
 # The file dialog of the Open Recording button. These are the same features that
 # dioxus-desktop uses, so the build holds one copy of rfd.
 rfd = { version = "0.17", default-features = false, features = ["xdg-portal"] }
@@ -49,6 +61,11 @@ toml = { workspace = true }
 # through testing::executable::write_executable. Linux refuses to run a shim
 # that a fork on another test thread holds open for writing (ETXTBSY).
 gitscratch = { workspace = true, features = ["testing"] }
+# The time limit of each wait of a test for an event.
+testwait = { workspace = true }
+# The `https` server of the install tests, and its certificate.
+rcgen = { workspace = true }
+tokio-rustls = { workspace = true }
 
 [lints]
 workspace = true

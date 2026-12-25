@@ -8,9 +8,10 @@ use std::{fs, io};
 
 use nle_plugins::{Host, HostError, Limits, PluginFolder, PluginName};
 
-use super::{load_folder, LoadedPlugin, PluginWork};
+use super::{install, load_folder, LoadedPlugin, PluginWork};
 use crate::analysis::AnalyzerRegistry;
 use crate::pipeline::FilterRegistry;
+use crate::renderers::RendererRegistry;
 use crate::types::FilterKind;
 
 #[cfg(test)]
@@ -69,6 +70,18 @@ impl InstalledPlugins {
         registry
     }
 
+    /// A registry with each renderer plugin under its [`kind`].
+    #[must_use]
+    pub fn renderers(&self) -> RendererRegistry {
+        let mut registry = RendererRegistry::new();
+        for plugin in &self.loaded {
+            if let PluginWork::Renderer(renderer) = &plugin.work {
+                registry.register(kind(plugin.manifest.name()), Arc::clone(renderer));
+            }
+        }
+        registry
+    }
+
     /// Adds a folder that did not load.
     fn fail(&mut self, folder: PathBuf, reason: String) {
         self.failed.push(FailedFolder { folder, reason });
@@ -85,27 +98,44 @@ pub fn path() -> Option<PathBuf> {
     })
 }
 
-/// The kind of the filter or of the analyzer of the plugin `name`: `plugin:<name>`.
+/// The kind of the filter, of the analyzer, or of the renderer of the plugin
+/// `name`: `plugin:<name>`.
 #[must_use]
 pub fn kind(name: &PluginName) -> FilterKind {
     FilterKind::new(format!("{KIND_PREFIX}{name}"))
 }
 
-/// The name of the plugin of a filter or of an analyzer of the kind `kind`, or
-/// `None` for a kind with no prefix `plugin:`, as a built-in filter has. No
-/// plugin with this name has to be there.
+/// The name of the plugin of a filter, of an analyzer, or of a renderer of the
+/// kind `kind`, or `None` for a kind with no prefix `plugin:`, as a built-in
+/// filter has. No plugin with this name has to be there.
 #[must_use]
 pub fn plugin_of(kind: &FilterKind) -> Option<&str> {
     kind.as_str().strip_prefix(KIND_PREFIX)
 }
 
-/// The name that the window shows for an analyzer of the kind `kind`: the name of
-/// its plugin, or the complete kind when the kind has no prefix `plugin:`. No
-/// built-in analyzer exists, thus such an analyzer always fails, and the window
-/// must show it.
+/// The name that the window shows for an analyzer or a renderer of the kind
+/// `kind`: the name of its plugin, or the complete kind when the kind has no
+/// prefix `plugin:`. No built-in analyzer and no built-in renderer exists, thus
+/// one with such a kind always fails, and the window must show it.
 #[must_use]
-pub fn analyzer_name(kind: &FilterKind) -> &str {
+pub fn shown_name(kind: &FilterKind) -> &str {
     plugin_of(kind).unwrap_or(kind.as_str())
+}
+
+/// The reason for an analyzer or a renderer whose `kind` is not in the registry,
+/// and the next step. `role` is the word for it: "analyzer" or "renderer".
+pub(crate) fn not_loaded(kind: &FilterKind, role: &str) -> String {
+    match plugin_of(kind) {
+        Some(name) => format!(
+            "no {role} plugin `{name}` is loaded. Put its folder into the plugins directory and \
+             start the editor again, or remove the {role}."
+        ),
+        None => format!(
+            "the kind `{}` names no plugin, because it has no prefix `{KIND_PREFIX}`. Remove the \
+             {role}. If its plugin is loaded, add it again.",
+            kind.as_str()
+        ),
+    }
 }
 
 /// Loads each plugin folder in `directory`. Each call of a plugin gets
@@ -117,6 +147,8 @@ pub fn analyzer_name(kind: &FilterKind) -> &str {
 /// - When two folders have the same plugin name, neither loads. Each folder with
 ///   a valid manifest counts, also when its component is absent or broken.
 /// - A directory that does not exist holds no plugin.
+/// - What a crash of an install left goes away first, and an old copy goes back
+///   into its place.
 ///
 /// `host` gives the host of the plugins. The load calls it only when a folder
 /// has a valid manifest, because the start of the host takes time.
@@ -126,6 +158,9 @@ pub fn load<'h>(
     limits: Limits,
     host: impl FnOnce() -> Result<&'h Host, &'h HostError>,
 ) -> InstalledPlugins {
+    // An old copy of a plugin can come back into its place, thus this step is
+    // before the list of the folders.
+    let rests = install::recover(directory);
     let folders = match plugin_folders(directory) {
         Ok(folders) => folders,
         Err(error) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
@@ -140,7 +175,10 @@ pub fn load<'h>(
             }
         }
     };
-    let mut plugins = InstalledPlugins::default();
+    let mut plugins = InstalledPlugins {
+        failed: rests,
+        ..InstalledPlugins::default()
+    };
     let mut opened = Vec::new();
     for path in folders {
         match PluginFolder::open(&path) {
@@ -167,7 +205,7 @@ pub fn load<'h>(
 
 /// The plugin folders in `directory`, in the order of their names. A broken
 /// link counts as a folder, thus the user sees why it does not load.
-fn plugin_folders(directory: &Path) -> io::Result<Vec<PathBuf>> {
+pub(super) fn plugin_folders(directory: &Path) -> io::Result<Vec<PathBuf>> {
     let mut folders = Vec::new();
     for entry in fs::read_dir(directory)? {
         let entry = entry?;

@@ -1,14 +1,15 @@
 //! The Plugins section of the properties panel, and the plugins of the window.
 //!
 //! The section shows each plugin that loaded with its log, each folder that did
-//! not load with its reason, and the limits of one call. The window shows it
-//! with no open recording too.
+//! not load with its reason, the form of the `install` module, and the limits of
+//! one call. The window shows it with no open recording too.
 //!
 //! The plugins load in the background, thus the window opens at once, also when
-//! the start code of a plugin runs to its limit. A change of the limits loads
-//! the plugins again. After each load, the editor of the open document gets the
-//! new filters.
+//! the start code of a plugin runs to its limit. A change of the limits and an
+//! install load the plugins again. After each load, the editor of the open
+//! document gets the new filters and the new renderers.
 
+use std::slice;
 use std::sync::Arc;
 
 use dioxus::prelude::*;
@@ -18,10 +19,16 @@ use super::history::keep_keys_in_field;
 use super::plugin_form::PluginList;
 use super::{report, Document};
 use crate::analysis::AnalyzerRegistry;
+use crate::error::NleError;
 use crate::pipeline::FilterRegistry;
 use crate::plugins::directory::{folder_name, InstalledPlugins};
 use crate::plugins::store::PluginStore;
+use crate::renderers::RendererRegistry;
 use crate::settings::{PluginLimits, Settings};
+use crate::types::{AppliedRenderer, LoadedRecording};
+
+mod install;
+use install::{InstallForm, Step};
 
 /// The heading of the section.
 const PLUGINS_HEADING: &str = "Plugins";
@@ -52,12 +59,15 @@ const LIMITS_FAILED_PREFIX: &str = "Failed to change the limits of the plugins";
 #[derive(Clone, Copy, PartialEq)]
 pub(super) struct Plugins {
     store: Signal<PluginStore>,
-    /// The open document, whose editor gets the filters of each load.
+    /// The open document, whose editor gets the filters and the renderers of each
+    /// load.
     document: Signal<Option<Document>>,
     /// The result of the last load, or `None` while a load runs.
     installed: Signal<Option<Installed>>,
     /// The limits of one call.
     limits: Signal<PluginLimits>,
+    /// The step of the install from a URL.
+    step: Signal<Step>,
 }
 
 /// The result of one load.
@@ -66,6 +76,8 @@ struct Installed {
     /// The analyzers of `plugins`. Each load makes one new registry, thus the
     /// analyzers run again after a load.
     analyzers: Arc<AnalyzerRegistry>,
+    /// The renderers of `plugins`.
+    renderers: Arc<RendererRegistry>,
 }
 
 /// The plugins of `store`. The first render starts their load, and each call of
@@ -80,15 +92,29 @@ pub(super) fn use_plugins(
         document,
         installed: use_signal(|| None),
         limits: use_signal(|| limits),
+        step: use_signal(Step::default),
     };
     use_hook(|| spawn(plugins.load()));
     plugins
 }
 
 impl Plugins {
-    /// The filters for a new document: each built-in filter, and each plugin of
-    /// the last load. A document that opens while a load runs gets the plugins
-    /// at the end of that load.
+    /// Opens a document of `recording` with the filters and the renderers of the
+    /// last load. A document that opens while a load runs gets the plugins at the
+    /// end of that load.
+    ///
+    /// # Errors
+    /// Returns the errors of `Document::open`.
+    pub(super) fn open(self, recording: LoadedRecording) -> Result<Document, NleError> {
+        let mut document = Document::open(recording, self.registry())?;
+        if let Some(installed) = &*self.installed.peek() {
+            let renderers = Arc::clone(&installed.renderers);
+            document.editor.set_renderers(renderers);
+        }
+        Ok(document)
+    }
+
+    /// Each built-in filter, and each filter plugin of the last load.
     pub(super) fn registry(self) -> Arc<FilterRegistry> {
         let installed = self.installed.peek();
         Arc::new(
@@ -121,29 +147,50 @@ impl Plugins {
         Some(Arc::clone(&installed.as_ref()?.analyzers))
     }
 
+    /// The reason why a video export refuses `renderer`, or `None` when the export
+    /// takes it and while a load runs. A component that calls this function renders
+    /// again at the end of a load.
+    pub(super) fn refusal(self, renderer: &AppliedRenderer) -> Option<String> {
+        let installed = self.installed.read();
+        let renderers = &installed.as_ref()?.renderers;
+        let refused = renderers.prepare(slice::from_ref(renderer)).err()?;
+        Some(refused.to_string())
+    }
+
     /// Whether a load runs. A component that calls this function renders again at
     /// the start and at the end of a load.
     pub(super) fn is_loading(self) -> bool {
         self.installed.read().is_none()
     }
 
-    /// Loads the plugins, and gives their filters to the editor of the open
-    /// document.
+    /// Whether a load runs, or an install that the person accepted. Two of them
+    /// must not run together, because each one reads or renames the folders of the
+    /// plugins. A component that calls this function renders again at the start and
+    /// at the end of each of them.
+    fn is_busy(self) -> bool {
+        self.is_loading() || matches!(*self.step.read(), Step::Installing)
+    }
+
+    /// Loads the plugins, and gives their filters and their renderers to the editor
+    /// of the open document.
     async fn load(mut self) {
         let store = self.store.peek().clone();
         let limits = *self.limits.peek();
         let plugins = store.load(limits).await;
+        let renderers = Arc::new(plugins.renderers());
         // A write starts a render of each reader, thus it needs a document.
         if self.document.peek().is_some() {
             let filters = Arc::new(plugins.registry());
             self.document.with_mut(|document| {
                 if let Some(open) = document {
                     open.editor.set_filters(filters);
+                    open.editor.set_renderers(Arc::clone(&renderers));
                 }
             });
         }
         self.installed.set(Some(Installed {
             analyzers: Arc::new(plugins.analyzers()),
+            renderers,
             plugins,
         }));
     }
@@ -165,7 +212,8 @@ impl Plugins {
     }
 }
 
-/// The Plugins section. `on_result` gets the outcome of each Apply Limits.
+/// The Plugins section. `on_result` gets the outcome of each Apply Limits, of
+/// each download, and of each install.
 #[component]
 pub(super) fn PluginsPanel(
     plugins: Plugins,
@@ -187,6 +235,7 @@ pub(super) fn PluginsPanel(
                 },
                 Some(installed) => installed_rows(&installed.plugins),
             }
+            InstallForm { plugins, on_result }
             LimitsForm { plugins, on_result }
         }
     }
@@ -301,8 +350,8 @@ fn source_label(source: LogSource) -> &'static str {
 }
 
 /// The three limits of one call, and the button that applies them. The button
-/// is disabled while the plugins load. `on_result` gets the outcome of each
-/// Apply Limits.
+/// is disabled while the plugins load and while an install runs. `on_result`
+/// gets the outcome of each Apply Limits.
 #[component]
 fn LimitsForm(plugins: Plugins, on_result: EventHandler<Result<(), String>>) -> Element {
     let limits = *plugins.limits.peek();
@@ -318,7 +367,7 @@ fn LimitsForm(plugins: Plugins, on_result: EventHandler<Result<(), String>>) -> 
         defaults.fuel_billions(),
         defaults.deadline_seconds(),
     );
-    let loading = plugins.is_loading();
+    let busy = plugins.is_busy();
     rsx! {
         p { class: "edit-hint", "{hint}" }
         for (label , range , mut text) in [
@@ -340,11 +389,11 @@ fn LimitsForm(plugins: Plugins, on_result: EventHandler<Result<(), String>>) -> 
             }
         }
         button {
-            disabled: loading,
+            disabled: busy,
             onclick: move |_| {
                 // The webview sends no click to a disabled button, but two loads
                 // must not run together.
-                if plugins.installed.peek().is_none() {
+                if plugins.is_busy() {
                     return;
                 }
                 let outcome = PluginLimits::from_text(&memory.read(), &fuel.read(), &deadline.read())

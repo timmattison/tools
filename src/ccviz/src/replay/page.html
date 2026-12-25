@@ -1,0 +1,385 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{ title }}</title>
+<style>
+:root { color-scheme: dark; --surface: #191919; --edge: #363636; --file: #6f6f6f; --text: #efefef; --muted: #9c9c9c; --read: #2aa1fe; --change: #f17119; }
+body { margin: 0; overflow: hidden; background: var(--surface); color: var(--text); font: 15px/1.5 system-ui, sans-serif; }
+canvas { display: block; width: 100vw; height: 100vh; }
+header { position: fixed; top: 20px; left: 24px; pointer-events: none; }
+h1 { margin: 0; font-size: 20px; font-weight: 600; }
+p { margin: 0; color: var(--muted); font-variant-numeric: tabular-nums; }
+ul { margin: 12px 0 0; padding: 0; color: var(--muted); list-style: none; }
+li { display: flex; align-items: center; gap: 8px; }
+li span { display: grid; place-items: center; width: 12px; }
+li i { width: 8px; height: 8px; border-radius: 50%; background: var(--text); }
+footer { position: fixed; inset: auto 24px 16px; display: flex; align-items: center; gap: 16px; }
+footer input { flex: 1; }
+button { min-width: 72px; }
+</style>
+</head>
+<body>
+<canvas id="stage" role="img" aria-label="{{ title }}"></canvas>
+<header>
+<h1>{{ title }}</h1>
+<p id="clock"></p>
+<ul>
+<li><span><i style="background: var(--read)"></i></span>read</li>
+<li><span><i style="background: var(--change)"></i></span>change</li>
+<li><span><i style="width: 12px; height: 12px"></i></span>session</li>
+<li><span><i style="width: 6px; height: 6px"></i></span>subagent</li>
+</ul>
+</header>
+<footer>
+<button id="play" type="button">Pause</button>
+<label>Speed <select id="speed">
+{%- for speed in ["0.25", "0.5", "1", "2", "4", "8"] %}
+<option value="{{ speed }}"{% if speed == "1" %} selected{% endif %}>{{ speed }}×</option>
+{%- endfor %}
+</select></label>
+<input id="scrub" type="range" min="0" max="{{ length }}" step="1" value="0" aria-label="Play time">
+</footer>
+<script id="data" type="application/json">{{ data|tojson }}</script>
+<script id="motion">
+"use strict";
+// The time of a move to a file, in milliseconds of play time.
+const TRAVEL = 700;
+
+// The index of the last item at or before `time`, or -1. The items are in the
+// order of time.
+const lastAt = (items, time) => {
+  let low = 0;
+  let high = items.length;
+  while (low < high) {
+    const middle = Math.floor((low + high) / 2);
+    if (items[middle].time <= time) {
+      low = middle + 1;
+    } else {
+      high = middle;
+    }
+  }
+  return low - 1;
+};
+
+// The position of an actor, or `null` when it is not on the screen. The actor
+// stays at a keyframe, and it moves just before the next one.
+const positionOf = (nodes, keyframes, time) => {
+  const index = lastAt(keyframes, time);
+  if (index < 0 || time > keyframes.at(-1).time) {
+    return null;
+  }
+  const from = nodes[keyframes[index].node];
+  const next = keyframes[index + 1];
+  if (!next) {
+    return { x: from.x, y: from.y };
+  }
+  const to = nodes[next.node];
+  const start = Math.max(keyframes[index].time, next.time - TRAVEL);
+  const share = Math.max(0, time - start) / (next.time - start);
+  const eased = share * share * (3 - 2 * share);
+  return { x: from.x + (to.x - from.x) * eased, y: from.y + (to.y - from.y) * eased };
+};
+
+// The real time at a play time, in milliseconds from 1970.
+const realTimeAt = (events, time) => {
+  const index = lastAt(events, time);
+  const before = events[Math.max(0, index)];
+  const after = events[index + 1] ?? before;
+  if (after === before) {
+    return before.at;
+  }
+  return before.at + ((after.at - before.at) * (time - before.time)) / (after.time - before.time);
+};
+</script>
+<script>
+"use strict";
+(() => {
+  const { length, nodes, actors, events } = JSON.parse(document.getElementById("data").textContent);
+  const [stage, clock, play, speed, scrub] = ["stage", "clock", "play", "speed", "scrub"].map(
+    (id) => document.getElementById(id));
+  // The map holds the tree at `mapTime`. It only gets more, thus a frame draws
+  // only what is new.
+  const map = document.createElement("canvas");
+  const screen = stage.getContext("2d");
+  const ground = map.getContext("2d");
+  const styles = getComputedStyle(document.documentElement);
+  const colors = Object.fromEntries(["edge", "file", "text", "muted", "read", "change"].map(
+    (name) => [name, styles.getPropertyValue(`--${name}`).trim()]));
+
+  // The time in which a file fades after an event, in milliseconds of play time.
+  const GLOW = 1500;
+  // The time in which an actor fades in and fades out.
+  const FADE = 400;
+  // The longest step of one frame, in milliseconds. A page in the background
+  // gets no frame, and the replay does not jump when the page comes back.
+  const MAX_STEP = 100;
+  // The arc of the places around a file, in radians. No actor is on the right of
+  // its file, because the name of the file is there.
+  const ARC = 1.5 * Math.PI;
+  // The way from one place to the next one, as a part of the arc. With the golden
+  // ratio, a new place is always in the largest free part.
+  const GOLDEN_PART = 0.618034;
+  // The step of an arrow key on the scrub bar, in milliseconds. The step of the
+  // bar itself is 1 ms, thus the browser moves it too little.
+  const KEY_STEP = 1000;
+  const KEY_WAYS = { ArrowLeft: -1, ArrowDown: -1, ArrowRight: 1, ArrowUp: 1 };
+  // The space around the tree, in pixels.
+  const MARGIN = 80;
+  const FONT = "12px system-ui, sans-serif";
+  const LINE_HEIGHT = 12;
+
+  const byBirth = nodes.map((_, index) => index).sort((a, b) => nodes[a].born - nodes[b].born);
+  const parents = new Set(nodes.map((node) => node.parent));
+  // The middle and the size of the tree in one direction.
+  const extent = (axis) => {
+    const [low, high] = nodes.reduce(
+      ([low, high], node) => [Math.min(low, node[axis]), Math.max(high, node[axis])], [0, 0]);
+    return { middle: (low + high) / 2, size: Math.max(1, high - low) };
+  };
+  const [across, down] = [extent("x"), extent("y")];
+  // The angle of each actor from its file. Two actors that are on the screen at
+  // one time have different places. The actors are in the order of their start.
+  const ends = [];
+  const angles = actors.map(({ keyframes }) => {
+    const free = ends.findIndex((end) => end < keyframes[0].time);
+    const index = free < 0 ? ends.length : free;
+    ends[index] = keyframes.at(-1).time;
+    return Math.PI / 4 + ((index * GOLDEN_PART) % 1) * ARC;
+  });
+
+  let time = 0;
+  let frame = null;
+  let lastFrame = null;
+  // Whether a person holds the scrub bar. The replay then waits.
+  let isHeld = false;
+  let width = 0;
+  let height = 0;
+  let scale = 1;
+  let mapTime = 0;
+  let edgeCount = 0;
+  let dotCount = 0;
+
+  // The boxes of the names on the map.
+  let mapBoxes = [];
+
+  const place = ({ x, y }) => ({
+    x: width / 2 + (x - across.middle) * scale,
+    y: height / 2 + (y - down.middle) * scale,
+  });
+
+  const dot = (context, at, radius, style, alpha) => {
+    context.globalAlpha = alpha;
+    context.fillStyle = style;
+    context.beginPath();
+    context.arc(at.x, at.y, radius, 0, 2 * Math.PI);
+    context.fill();
+  };
+
+  const write = (context, text, at, style, alpha) => {
+    context.globalAlpha = alpha;
+    context.fillStyle = style;
+    context.fillText(text, at.x, at.y);
+  };
+
+  // The start of a text beside a dot. The text is on the right, when the caller
+  // does not ask for the left and the window has the space.
+  const beside = (context, text, { x, y }, gap, rise, isLeft = false) => {
+    const size = context.measureText(text).width;
+    const start = isLeft || x + gap + size > width ? Math.max(0, x - gap - size) : x + gap;
+    return { x: start, y: y + rise };
+  };
+
+  const boxOf = (context, text, at) => ({ left: at.x, right: at.x + context.measureText(text).width, y: at.y });
+
+  // Adds the box of a text to `boxes`, when the text covers no text of `boxes`.
+  const claim = (boxes, context, text, at) => {
+    const box = boxOf(context, text, at);
+    const isClear = boxes.every((other) =>
+      box.right < other.left || box.left > other.right || Math.abs(box.y - other.y) >= LINE_HEIGHT);
+    if (isClear) {
+      boxes.push(box);
+    }
+    return isClear;
+  };
+
+  const clearMap = () => {
+    ground.clearRect(0, 0, width, height);
+    [mapTime, edgeCount, dotCount, mapBoxes] = [0, 0, 0, []];
+  };
+
+  const drawMap = () => {
+    if (time < mapTime) {
+      clearMap();
+    }
+    mapTime = time;
+    const names = [];
+    ground.beginPath();
+    for (; edgeCount < byBirth.length && nodes[byBirth[edgeCount]].born <= time; edgeCount += 1) {
+      const index = byBirth[edgeCount];
+      const node = nodes[index];
+      if (node.parent === null) {
+        continue;
+      }
+      const from = place(nodes[node.parent]);
+      const to = place(node);
+      ground.moveTo(from.x, from.y);
+      ground.lineTo(to.x, to.y);
+      // Each directory in the root shows its name.
+      if (node.parent === 0 && parents.has(index)) {
+        names.push([node.name, beside(ground, node.name, to, 6, -6)]);
+      }
+    }
+    ground.globalAlpha = 1;
+    ground.strokeStyle = colors.edge;
+    ground.stroke();
+    for (; dotCount < events.length && events[dotCount].time <= time; dotCount += 1) {
+      dot(ground, place(nodes[events[dotCount].node]), 1.75, colors.file, 1);
+    }
+    for (const [name, at] of names) {
+      if (claim(mapBoxes, ground, name, at)) {
+        write(ground, name, at, colors.muted, 1);
+      }
+    }
+  };
+
+  const draw = () => {
+    drawMap();
+    screen.clearRect(0, 0, width, height);
+    screen.globalAlpha = 1;
+    screen.drawImage(map, 0, 0, width, height);
+
+    // The current event of each actor whose file did not fade.
+    const current = new Map();
+    for (const event of events.slice(lastAt(events, time - GLOW) + 1, lastAt(events, time) + 1)) {
+      const strength = 1 - (time - event.time) / GLOW;
+      dot(screen, place(nodes[event.node]), 2 + 4 * strength, colors[event.kind], strength);
+      current.set(event.actor, { event, strength });
+    }
+
+    // Each session shows its label. A file shows its name where there is space.
+    const boxes = [...mapBoxes];
+    const names = [];
+    actors.forEach(({ keyframes, label, subagent }, index) => {
+      const position = positionOf(nodes, keyframes, time);
+      if (!position) {
+        return;
+      }
+      const alpha = Math.min(1, (time - keyframes[0].time) / FADE, (keyframes.at(-1).time - time) / FADE);
+      const angle = angles[index];
+      const distance = subagent ? 12 : 18;
+      const center = place(position);
+      const at = { x: center.x + distance * Math.cos(angle), y: center.y + distance * Math.sin(angle) };
+      const glow = current.get(index);
+      if (glow) {
+        const file = nodes[glow.event.node];
+        const end = place(file);
+        screen.globalAlpha = Math.min(alpha, glow.strength);
+        screen.strokeStyle = colors[glow.event.kind];
+        screen.beginPath();
+        screen.moveTo(at.x, at.y);
+        screen.lineTo(end.x, end.y);
+        screen.stroke();
+        names.push([file.name, beside(screen, file.name, end, 8, 4), colors.muted, Math.min(alpha, glow.strength)]);
+      }
+      dot(screen, at, subagent ? 3 : 6, colors.text, alpha);
+      if (!subagent) {
+        // The label is on the side of the dot that is away from the file.
+        const start = beside(screen, label, at, 9, 4, at.x < center.x);
+        boxes.push(boxOf(screen, label, start));
+        write(screen, label, start, colors.text, alpha);
+      }
+    });
+    for (const [name, at, style, alpha] of names) {
+      if (claim(boxes, screen, name, at)) {
+        write(screen, name, at, style, alpha);
+      }
+    }
+
+    clock.textContent = new Date(realTimeAt(events, time)).toLocaleString();
+    scrub.value = String(Math.round(time));
+    scrub.setAttribute("aria-valuetext", clock.textContent);
+  };
+
+  const isPlaying = () => frame !== null;
+
+  const pause = () => {
+    cancelAnimationFrame(frame);
+    frame = null;
+    play.textContent = "Play";
+  };
+
+  const step = (now) => {
+    const elapsed = Math.min(MAX_STEP, now - (lastFrame ?? now));
+    lastFrame = now;
+    if (!isHeld) {
+      time = Math.min(length, time + elapsed * Number(speed.value));
+    }
+    draw();
+    if (isHeld || time < length) {
+      frame = requestAnimationFrame(step);
+    } else {
+      pause();
+    }
+  };
+
+  const start = () => {
+    if (time >= length) {
+      time = 0;
+    }
+    lastFrame = null;
+    frame = requestAnimationFrame(step);
+    play.textContent = "Pause";
+  };
+
+  const fit = () => {
+    const ratio = devicePixelRatio;
+    [width, height] = [innerWidth, innerHeight];
+    scale = Math.min(
+      Math.max(1, width - 2 * MARGIN) / across.size,
+      Math.max(1, height - 2 * MARGIN) / down.size);
+    for (const [canvas, context] of [[stage, screen], [map, ground]]) {
+      canvas.width = width * ratio;
+      canvas.height = height * ratio;
+      // A new size resets the context.
+      context.scale(ratio, ratio);
+      context.font = FONT;
+      context.lineWidth = 0.75;
+    }
+    clearMap();
+    draw();
+  };
+
+  play.addEventListener("click", () => (isPlaying() ? pause() : start()));
+  scrub.addEventListener("input", () => {
+    time = Number(scrub.value);
+    draw();
+  });
+  // Only the first button moves the bar. The menu of the browser can take the
+  // release of a different button.
+  scrub.addEventListener("pointerdown", ({ button }) => {
+    isHeld = button === 0;
+  });
+  for (const release of ["pointerup", "pointercancel"]) {
+    addEventListener(release, () => {
+      isHeld = false;
+    });
+  }
+  scrub.addEventListener("keydown", (event) => {
+    const way = KEY_WAYS[event.key];
+    if (!way || event.altKey || event.ctrlKey || event.metaKey) {
+      return;
+    }
+    event.preventDefault();
+    time = Math.min(length, Math.max(0, time + way * KEY_STEP));
+    draw();
+  });
+  addEventListener("resize", fit);
+  fit();
+  start();
+})();
+</script>
+</body>
+</html>

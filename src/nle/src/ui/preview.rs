@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use dioxus::prelude::*;
 
+use super::renderers::PreviewNotice;
 use super::Document;
 use crate::format::format_duration;
 use crate::pipeline::TimeMap;
@@ -292,9 +293,11 @@ fn use_ticker(rendered: ReadSignal<RenderedState>, transport: Transport) {
 /// transport toolbar with its theme menu. The pane keeps one `Preview` engine
 /// between renders. It replaces the engine when the rendered recording or the
 /// theme changes. The caller holds the theme, so the render and the pane read
-/// one theme, and the theme stays when a new recording opens.
+/// one theme, and the theme stays when a new recording opens. `loaded` is only
+/// for the notice between the toolbar and the terminal.
 #[component]
 pub(super) fn PreviewPane(
+    loaded: Signal<Option<Document>>,
     rendered: ReadSignal<RenderedState>,
     transport: Transport,
     mut theme: Signal<PreviewTheme>,
@@ -382,6 +385,7 @@ pub(super) fn PreviewPane(
                             }
                         }
                     }
+                    PreviewNotice { loaded }
                     div {
                         class: "preview-screen",
                         style: "background-color:{hex(screen.background)}",

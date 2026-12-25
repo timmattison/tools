@@ -1604,6 +1604,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "ccviz"
+version = "0.1.0"
+dependencies = [
+ "buildinfo",
+ "childenv",
+ "chrono",
+ "chrono-tz",
+ "clap",
+ "claude-transcript",
+ "dirs",
+ "gitscratch",
+ "indicatif",
+ "minijinja",
+ "num-format",
+ "rayon",
+ "repowalker",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "termbar",
+ "testcolor",
+ "thiserror 2.0.21",
+ "walkdir",
+]
+
+[[package]]
 name = "cdknuke"
 version = "0.1.0"
 dependencies = [
@@ -7755,6 +7781,7 @@ checksum = "86886cf6dbf4e614b19c9a1eec9775f021869d7eadde0fc73921a81b90c9b4c9"
 dependencies = [
  "memo-map",
  "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -7818,6 +7845,16 @@ dependencies = [
  "serde_urlencoded",
  "similar",
  "tokio",
+]
+
+[[package]]
+name = "modtree"
+version = "0.1.0"
+dependencies = [
+ "proc-macro2",
+ "syn 2.0.119",
+ "tempfile",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -8072,16 +8109,23 @@ dependencies = [
  "flate2",
  "gitscratch",
  "nle-plugins",
+ "rcgen",
  "regex",
+ "reqwest",
  "rfd 0.17.2",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tempfile",
  "termstate",
+ "termvideo",
+ "testwait",
  "thiserror 2.0.21",
  "tokio",
+ "tokio-rustls",
  "toml 0.8.23",
  "unicode-width",
+ "which",
 ]
 
 [[package]]
@@ -8114,6 +8158,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "nle-example-renderer"
+version = "0.1.0"
+dependencies = [
+ "nle-plugin-guest",
+]
+
+[[package]]
 name = "nle-example-span-filter"
 version = "0.1.0"
 dependencies = [
@@ -8131,13 +8182,17 @@ dependencies = [
 name = "nle-plugins"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "bytes",
  "childenv",
  "dirs",
+ "gitscratch",
  "semver",
  "serde",
  "serde_json",
  "tempfile",
+ "termstate",
+ "termvideo",
  "thiserror 2.0.21",
  "tokio",
  "unicode-width",
@@ -15674,11 +15729,21 @@ name = "workit"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "brush-parser",
  "buildinfo",
  "childenv",
  "clap",
+ "comfy-table",
+ "ghrest",
+ "ignore",
+ "modtree",
+ "pulldown-cmark",
  "regex",
+ "serde",
+ "serde_json",
+ "shellquote",
  "tempfile",
+ "toml 0.8.23",
  "toml_edit 0.22.27",
  "walkdir",
 ]

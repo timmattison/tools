@@ -1,21 +1,22 @@
 # Write a plugin for nle
 
 A plugin is a folder with two files: a manifest, `plugin.json`, and a WASM
-component. This guide tells you how to build, test, and install a filter plugin
-or an analyzer plugin in Rust.
+component. This guide tells you how to build, test, and install a filter plugin,
+an analyzer plugin, or a renderer plugin in Rust.
 
 - A **filter** changes the recording.
 - An **analyzer** reads the edited recording and changes nothing. It gives
   marks, which show on the timeline, and metrics, which show in a panel.
+- A **renderer** draws on each frame of an exported video, over the terminal.
 
-**The plugin API has the version 0.1.1.** A plugin for the version 0.1.0 still
-loads. Below 1.0.0, a new minor version of the API can break your plugin. The
+**The plugin API has the version 0.1.2.** A plugin for the version 0.1.0 or
+0.1.1 still loads. Below 1.0.0, a new minor version of the API can break your plugin. The
 editor refuses a plugin that it cannot run, and the error names both versions.
 
 ## Select the form
 
-A filter plugin has one of three forms, and an analyzer plugin has one form. The
-`type` of the manifest names the form.
+A filter plugin has one of three forms. An analyzer plugin and a renderer plugin
+each have one form. The `type` of the manifest names the form.
 
 | Your plugin | `type` | Trait and macro | Example |
 | --- | --- | --- | --- |
@@ -23,6 +24,7 @@ A filter plugin has one of three forms, and an analyzer plugin has one form. The
 | changes, adds, or removes events, and moves nothing | `in-place-filter` | `InPlaceFilter`, `export_in_place_filter!` | [`nle-example-in-place-filter`](../nle-example-in-place-filter) |
 | changes the length of its region, for example its speed or a pause | `span-filter` | `SpanFilter`, `export_span_filter!` | [`nle-example-span-filter`](../nle-example-span-filter) |
 | reads the edited recording, and changes nothing | `analyzer` | `Analyzer`, `export_analyzer!` | [`nle-example-analyzer`](../nle-example-analyzer) |
+| draws on each frame of an exported video | `renderer` | `Renderer`, `export_renderer!` | [`nle-example-renderer`](../nle-example-renderer) |
 
 **Use the event form only if your filter answers as many events as it gets.**
 The editor moves everything after the region as far as the last event of the
@@ -178,6 +180,53 @@ each form.
    metric must be finite. An analysis has at most 10,000 marks and at most
    10,000 metrics.
 
+   A renderer gets the screen of the terminal, the frame, the context of the
+   frame, and the options. It draws with the functions of the frame.
+
+   ```rust
+   use nle_plugin_guest::{
+       Frame, OptionEntry, Rect, RenderContext, Renderer, Rgba, TerminalState,
+   };
+
+   /// Shows how much of each minute passed, as a line at the top of the frame.
+   struct MinuteLine;
+
+   impl Renderer for MinuteLine {
+       fn render(
+           _state: TerminalState,
+           frame: &Frame,
+           context: RenderContext,
+           _options: Vec<OptionEntry>,
+       ) -> Result<(), String> {
+           let part = (context.time % 60.0) / 60.0;
+           let width = (f64::from(frame.width()) * part) as u32;
+           let line = Rect { x: 0, y: 0, width, height: 8 };
+           frame.fill_rect(line, Rgba { r: 255, g: 200, b: 60, a: 255 });
+           Ok(())
+       }
+   }
+
+   nle_plugin_guest::export_renderer!(MinuteLine);
+   ```
+
+   The frame already holds the terminal, the annotations, and what each renderer
+   before yours drew. These rules apply:
+
+   - Each function clips to the frame, thus an area can be partly or fully
+     outside it.
+   - `context.grid` gives the place of the terminal on the frame, the size of a
+     cell, and the size of the text. A frame has a margin around the terminal.
+   - `draw_text` draws one line with the fonts of the editor. The size is above 0
+     and at most 1,000 pixels, and the text has at most 1,000 characters.
+   - `write_pixels` and `read_pixels` use 4 bytes for each pixel: red, green,
+     blue, and alpha.
+   - The editor makes a new instance for each frame. Thus compute an effect that
+     changes with time from `context.time` and `context.recent_input`.
+   - `context.recent_input` holds the input events of the last `lookback` seconds.
+     `lookback` is a field of `plugin.json` for a renderer, for example
+     `"lookback": 1.5`. Its default is 0, which gives no event, also not one at
+     the time of the frame.
+
 4. Build the component:
 
    ```sh
@@ -198,6 +247,10 @@ each form.
    }
    ```
 
+   `entry` is the relative path of the component, inside the plugin folder. The
+   editor refuses an absolute path, a `..` part, a control character, and a `:`.
+   It refuses a `:` because Windows reads a name such as `C:` as a drive.
+
 ### The options
 
 The manifest declares each option of the plugin, with its type, its default,
@@ -211,8 +264,8 @@ and its label:
 
 The editor draws one widget for each option, in the order of the manifest, with
 the `label` and the `help` text. The options of a filter show in the **Plugin
-Filters** panel, and the options of an analyzer show in the **Analyzers** panel.
-The type and the extra fields select the widget:
+Filters** panel, the options of an analyzer show in the **Analyzers** panel, and
+the options of a renderer show in the **Renderers** panel. The type and the extra fields select the widget:
 
 | Type | Extra fields | Widget |
 | --- | --- | --- |
@@ -232,7 +285,7 @@ section "The manifest" of [the design][design] gives all of the rules.
 ## Test
 
 **Put the work of the plugin in a function with no WASM in it.** `cargo test`
-then runs its unit tests on your machine, with no component. Each of the four
+then runs its unit tests on your machine, with no component. Each of the five
 examples does this.
 
 To test the component as the editor runs it, load the plugin folder with the
@@ -277,6 +330,11 @@ fn the_component_removes_the_input() {
 For an analyzer, match `Plugin::Analyzer(analyzer)`, and call
 `analyzer.analyze(&events, &serde_json::Map::new())`.
 
+A renderer needs a frame of the video export, and only the export makes one. In
+the test, match `Plugin::Renderer(renderer)`, and call
+`renderer.prepare(&serde_json::Map::new())`. This call checks the options. To see
+what the renderer draws, export a short recording from the editor.
+
 Make the folder, and then run the test:
 
 ```sh
@@ -301,8 +359,8 @@ mkdir -p ~/.local/share/nle/plugins
 cp -R dist/hide-input ~/.local/share/nle/plugins/
 ```
 
-A project names the filter or the analyzer by the kind `plugin:<name>`, for
-example `plugin:hide-input`.
+A project names the filter, the analyzer, or the renderer by the kind
+`plugin:<name>`, for example `plugin:hide-input`.
 
 Then start the editor again, because it does not watch the directory.
 The **Plugins** section of the properties panel shows each plugin that loaded,
@@ -319,6 +377,55 @@ To use an analyzer, select it in the **Analyzers** panel, set its options, and
 click **Add Analyzer**. The editor runs the analyzer after each render. The panel
 shows the metrics and the marks, and the strip under the tracks shows the
 marks.
+
+To use a renderer, select it in the **Renderers** panel, set its options, and
+click **Add Renderer**. Then export the recording as an MP4 or a GIF. The preview
+does not show the renderer. When the project has more than one renderer, a later
+one draws over an earlier one, and **Move Up** and **Move Down** change the order.
+
+## Publish
+
+A user can install your plugin from a URL, in the **Plugins** section of the
+editor. To publish a plugin, put its two files on a server:
+
+1. Put `plugin.json` and the component on `https`. The editor refuses `http`,
+   also as the target of a redirect. A static server is sufficient. The
+   certificate of the server must be from a public authority, because the editor
+   trusts no private one.
+2. Keep the place of the component that `entry` gives. The editor reads the
+   component relative to the URL of `plugin.json`. For the URL
+   `https://example.com/hide-input/plugin.json` and the entry `./plugin.wasm`, it
+   gets `https://example.com/hide-input/plugin.wasm`.
+3. Publish the URL of `plugin.json` and the SHA-256 of the component. The editor
+   shows the SHA-256 before the install, thus the user can compare the two:
+
+   ```sh
+   # Linux. On macOS, the command is `shasum -a 256`.
+   sha256sum plugin.wasm
+   ```
+
+These rules apply:
+
+- `plugin.json` has at most 64 KiB, and the component has at most 64 MiB.
+- The URL must end with the file name `plugin.json`. A query after it is
+  permitted, but the editor does not add it to the URL of the component.
+- When the server redirects the request for `plugin.json`, the component still
+  comes from the folder of the URL that the user gave.
+- Give the component a name other than `plugin.json` and `source.json`. The
+  editor writes the source of an installed plugin into `source.json`.
+- The editor loads the plugin with the limits of the user before it installs it.
+  When the load fails, it installs nothing.
+- Before the install, the editor shows the description, each label and each
+  default with no line break of its own. A line break, a different control
+  character and a bidirectional control show as an escape, for example `\n`. A
+  long text wraps, and a border at the left of each of its lines shows whose
+  text it is.
+
+To publish a new version, change the files at the same URL. The user then
+installs the plugin again from that URL, and the new copy replaces the old one.
+The editor does not look for a new version by itself. **Keep the URL and the
+`name`**, because the editor refuses a plugin whose `name` is installed from a
+different URL.
 
 ## What a plugin can do
 
@@ -340,13 +447,14 @@ One call has these limits. The user can change them in the **Plugins** section:
 | --- | --- | --- |
 | Work | 10 billion units of fuel | One unit is about one WASM instruction. |
 | Memory | 1 GiB | The sum of all memories and tables. The answer of the plugin has the same limit. |
-| Time | 5 minutes | It stops a call that spends its time in the functions of WASI. |
+| Time | 5 minutes | It stops a call that spends its time in the functions of the editor, for example those of the frame or of WASI. They use no fuel. |
 
 A call of a filter that passes a limit fails the render. The error names the
 plugin, its version, and the limit. An `Err` answer and a panic also fail the
 render. The same failures of an analyzer do not fail the render: the
-**Analyzers** panel shows the error in the place of the analysis. The editor
-shows the text of an `Err` answer to the user, thus write in it what the user can
+**Analyzers** panel shows the error in the place of the analysis. The same
+failures of a renderer stop the video export, and the error also names the time
+of the frame. The limits apply to the call for one frame. The editor shows the text of an `Err` answer to the user, thus write in it what the user can
 do. The text can have more than one line. The editor shows its first
 2,000 characters, and it shows each other control character as U+FFFD.
 
@@ -371,8 +479,8 @@ panic.
 ## Other languages
 
 Each language that can make a component of WASI 0.2 can make a plugin. Build it
-for the world `filter-plugin`, `in-place-filter-plugin`, `span-filter-plugin`, or
-`analyzer-plugin` of the files in [`wit/`](wit). These projects have the tools, and nobody did a test of a plugin in these languages:
+for the world `filter-plugin`, `in-place-filter-plugin`, `span-filter-plugin`,
+`analyzer-plugin`, or `renderer-plugin` of the files in [`wit/`](wit). These projects have the tools, and nobody did a test of a plugin in these languages:
 
 - [All languages of the component model](https://component-model.bytecodealliance.org/language-support.html)
 - [C and C++: `wit-bindgen`](https://github.com/bytecodealliance/wit-bindgen)

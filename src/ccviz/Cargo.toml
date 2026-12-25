@@ -1,0 +1,36 @@
+[package]
+name = "ccviz"
+version = "0.1.0"
+edition.workspace = true
+license = "MIT"
+description = "Draws pictures of the work in the Claude Code transcripts"
+
+[dependencies]
+buildinfo.workspace = true
+chrono.workspace = true
+clap.workspace = true
+claude-transcript.workspace = true
+dirs.workspace = true
+indicatif.workspace = true
+# The feature `json` gives the filter `tojson`, which makes data safe in a script.
+minijinja = { workspace = true, features = ["json"] }
+num-format.workspace = true
+rayon.workspace = true
+repowalker.workspace = true
+serde.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
+termbar.workspace = true
+thiserror.workspace = true
+walkdir.workspace = true
+
+[dev-dependencies]
+childenv.workspace = true
+chrono-tz.workspace = true
+# The pseudo-terminal of the test of the progress bar.
+gitscratch = { workspace = true, features = ["testing"] }
+tempfile.workspace = true
+# Takes the color codes out of the usage errors and the help of clap.
+testcolor.workspace = true
+
+[lints]
+workspace = true
