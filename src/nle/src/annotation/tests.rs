@@ -260,3 +260,35 @@ fn each_highlight_parses_from_the_json_contract_and_serializes_back() {
         assert_eq!(written.map_err(|error| error.to_string()), Ok(value));
     }
 }
+
+#[test]
+fn an_annotation_with_a_highlight_and_a_text_does_not_parse() {
+    let mut value = highlight_json(&json!({"kind": "rows", "first_row": 5, "last_row": 10}));
+    value["text"] = json!("Look here");
+    let message = "an annotation cannot hold a `text` and a `highlight`: make two annotations";
+    let parsed = serde_json::from_value::<Annotation>(value);
+    assert_eq!(
+        parsed.map_err(|error| error.to_string()),
+        Err(message.to_string())
+    );
+}
+
+#[test]
+fn a_highlight_that_does_not_parse_names_the_bad_key() {
+    for (highlight, message) in [
+        (
+            json!({"kind": "rows", "first_row": 5}),
+            "missing field `last_row`",
+        ),
+        (
+            json!({"kind": "arrow", "row": 1, "column": 2, "direction": "left", "color": "red"}),
+            "the color \"red\" is not #rrggbb",
+        ),
+        (
+            json!({"kind": "circle"}),
+            "unknown variant `circle`, expected one of `rows`, `box`, `arrow`",
+        ),
+    ] {
+        assert_eq!(parse_error(highlight_json(&highlight)), message);
+    }
+}
