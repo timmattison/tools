@@ -18,7 +18,7 @@ use super::Document;
 use crate::editor::Edit;
 use crate::format::{format_clock, parse_clock};
 use crate::types::Seconds;
-use crate::zoom::{ZoomContent, ZoomMarker, ZoomRegion, MIN_LEVEL};
+use crate::zoom::{ZoomContent, ZoomMarker, ZoomRegion, MAX_LEVEL, MIN_LEVEL};
 
 /// The heading of the panel.
 const ZOOMS_HEADING: &str = "Zooms";
@@ -222,11 +222,11 @@ pub(super) fn ZoomsPanel(
             }
         }
     };
-    // A field for a number from `min` on. The browser steps it by `step`, and
-    // `Form::read` does the check of the value.
+    // A field for a number from `min` to `max`, or with no `max`, from `min` on.
+    // The browser steps it by `step`, and `Form::read` does the check of the value.
     let number_field = move |label: &'static str,
                              value: &str,
-                             (min, step): (f64, f64),
+                             (min, max, step): (f64, Option<f64>, f64),
                              set: fn(&mut Form, String)| {
         rsx! {
             label { class: "annotation-field",
@@ -234,6 +234,7 @@ pub(super) fn ZoomsPanel(
                 input {
                     r#type: "number",
                     min: "{min}",
+                    max: max.map(|max| max.to_string()),
                     step: "{step}",
                     value: "{value}",
                     oninput: move |event| change(set, event.value()),
@@ -242,18 +243,18 @@ pub(super) fn ZoomsPanel(
             }
         }
     };
-    let cells = (0.0, 1.0);
+    let cells = (0.0, None, 1.0);
     rsx! {
         div { class: "zooms-panel",
             h3 { {ZOOMS_HEADING} }
             {time_field(START_LABEL, &shown.start, |f, v| f.start = v)}
             {time_field(DURATION_LABEL, &shown.duration, |f, v| f.duration = v)}
-            {number_field(LEVEL_LABEL, &shown.level, (MIN_LEVEL, 0.25), |f, v| f.level = v)}
+            {number_field(LEVEL_LABEL, &shown.level, (MIN_LEVEL, Some(MAX_LEVEL), 0.25), |f, v| f.level = v)}
             {number_field(FIRST_ROW_LABEL, &shown.first_row, cells, |f, v| f.first_row = v)}
             {number_field(LAST_ROW_LABEL, &shown.last_row, cells, |f, v| f.last_row = v)}
             {number_field(FIRST_COLUMN_LABEL, &shown.first_column, cells, |f, v| f.first_column = v)}
             {number_field(LAST_COLUMN_LABEL, &shown.last_column, cells, |f, v| f.last_column = v)}
-            {number_field(TRANSITION_LABEL, &shown.transition, (0.0, 0.05), |f, v| f.transition = v)}
+            {number_field(TRANSITION_LABEL, &shown.transition, (0.0, None, 0.05), |f, v| f.transition = v)}
             button {
                 onclick: move |_| {
                     let current = current_form(form, loaded);
