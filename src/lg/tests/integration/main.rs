@@ -7,4 +7,5 @@
 mod cli;
 mod daemon;
 mod lock_refusal;
+#[cfg(unix)]
 mod support;

@@ -18,6 +18,7 @@
     reason = "each unwrap and expect in these tests acts on the temporary directory, the pipe, or the terminal that a test just made, or on the spawn of the freshly built binary. A failure of one is a broken harness, not the behavior under test"
 )]
 
+#[cfg(unix)]
 mod common;
 mod final_check;
 mod landing;
