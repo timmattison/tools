@@ -84,7 +84,6 @@ impl AllowedPackage {
 pub const ALLOWED_SPLIT_TESTS: &[AllowedPackage] = &[
     AllowedPackage::issue_971("bm"),
     AllowedPackage::issue_971("claude-transcript"),
-    AllowedPackage::issue_971("grind"),
 ];
 
 /// Everything that can stop the audit from reaching a verdict.

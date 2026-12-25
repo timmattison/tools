@@ -72,7 +72,7 @@ const WIDTH_VARIABLE: &str = "COLUMNS";
 /// The width every run in this file states.
 ///
 /// Wide enough that no breakdown in this file is clamped, so each golden below
-/// is the layout with no right-hand edge in it. `controlling-terminal.rs` is
+/// is the layout with no right-hand edge in it. `controlling_terminal.rs` is
 /// where a clamped layout is read back, because a test of the clamp has to hold
 /// a terminal of its own.
 const STATED_WIDTH: &str = "200";
