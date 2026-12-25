@@ -2500,6 +2500,35 @@ for (const time of [3, 3.5, 4, 4.5, 6, 7.5]) {
     }
 
     #[test]
+    fn each_of_three_zooms_shares_the_rest_of_the_later_ones_under_node() {
+        let zooms = serde_json::json!([
+            zoom_with(&serde_json::json!({"duration": 8.0})),
+            zoom_with(&serde_json::json!({"start": 3.0})),
+            zoom_with(&serde_json::json!({"start": 3.25, "transition_duration": 0.5})),
+        ]);
+        let epilogue = r#"
+player.seekTo(3.5);
+console.log(dims().map((dim) => dim.style.opacity).join(' '));
+"#;
+        // The latest start is first. At 3.5 s the progress is 0.5, 0.5 and 1. Thus
+        // the weights are 0.5, then 0.5 of the rest 0.5, then all of the rest 0.25.
+        assert_eq!(run_zooms(&zooms, epilogue), ["0.5 0.25 0.25"]);
+    }
+
+    #[test]
+    fn of_two_zooms_with_one_start_the_last_one_of_the_file_is_on_top_under_node() {
+        let last = zoom_with(&serde_json::json!({
+            "region": {"first_row": 0, "last_row": 5, "first_column": 0, "last_column": 19},
+        }));
+        let epilogue = r#"
+player.seekTo(3);
+for (const dim of dims()) console.log(`${dim.style.left} ${dim.style.opacity}`);
+"#;
+        let lines = run_zooms(&serde_json::json!([zoom_json(), last]), epilogue);
+        assert_eq!(lines, ["0px 1", "200px 0"]);
+    }
+
+    #[test]
     fn a_zoom_with_no_time_shows_nothing_under_node() {
         // JSON has no NaN. A zoom of a file that a person wrote can start below 0.
         let zooms = serde_json::json!([
