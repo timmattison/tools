@@ -483,25 +483,26 @@ mod run_tests {
 
     #[test]
     fn a_second_step_that_hangs_names_the_deadline_of_the_press() {
-        // The first step uses a part of the deadline, so the wait of the second
-        // step is shorter than the deadline that the message must name.
-        let stub = StubShell::new(&format!(
-            "case \"$2\" in\n  ggsp) exit 1 ;;\n  *) echo $$ > {PID_FILE}\n    exec sleep {HANG_SECONDS} ;;\nesac",
-        ));
+        // The first step used the whole deadline, so the second step gets a wait
+        // of zero. The message must name the deadline and not that wait.
+        let stub = StubShell::hanging();
         let workdir = tempfile::tempdir().expect("tempdir");
         let scratch = tempfile::tempdir().expect("tempdir");
-        let outcome = run_in(
+        let command =
+            ShellCommand::new(None, DEFAULT_ISSUE_COMMAND).expect("the default names a command");
+        let end = run_step(
             stub.as_shell(),
-            &two_steps(),
+            &command,
             workdir.path(),
             scratch.path(),
-            QUIET_HANG,
-        );
-        assert_eq!(
-            outcome.message(),
-            Some(format!("ggs has not finished after {}s", QUIET_HANG.as_secs()).as_str()),
+            Duration::ZERO,
+            Duration::from_secs(4),
         );
         kill_now(stub.wait_for_pid());
+        let StepEnd::StillRunning(outcome) = end else {
+            panic!("a step that hangs is still running at its deadline");
+        };
+        assert_eq!(outcome.message(), Some("ggs has not finished after 4s"));
     }
 
     #[test]
