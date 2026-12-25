@@ -1856,6 +1856,31 @@ async fn a_second_recording_starts_the_chapter_panel_with_no_edit_and_no_search(
     );
 }
 
+#[tokio::test]
+async fn a_second_recording_starts_the_zoom_panel_with_an_empty_form() {
+    let mut second = fixture();
+    second.recording.title = "Second Recording".into();
+    second.metadata.title = "Second Recording".into();
+    let fakes = fakes_with_recording()
+        .pick(picked())
+        .load(Answer::Ready(Ok(second)));
+    let mut window = window_with_recording(&fakes).await;
+    let start_text = |window: &Window| {
+        let [start, ..] = window.field_texts::<8>("<h3>Zooms</h3>", ">Add Zoom</button>");
+        start
+    };
+    let [.., start] = window.zoom_fields();
+    window.type_into(start, "5");
+    assert_eq!(start_text(&window), "5", "{}", window.html());
+
+    window.click(window.open_button());
+    window.settle().await;
+
+    let page = window.html();
+    assert!(page.contains("Second Recording"), "{page}");
+    assert_eq!(start_text(&window), "", "{page}");
+}
+
 /// The `class` attribute of the export bar. The style sheet in the page names
 /// the class too, so the bare class name proves nothing.
 const EXPORT_BAR_TAG: &str = "class=\"export-bar\"";

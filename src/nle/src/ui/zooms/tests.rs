@@ -285,6 +285,16 @@ impl Panel {
         dioxus_ssr::render(&self.dom)
     }
 
+    /// The text that the Start field, the first field of the page, shows.
+    fn start_text(&self) -> String {
+        let page = self.html();
+        page.split_once("<input")
+            .and_then(|(_, input)| input.split_once(" value=\""))
+            .and_then(|(_, value)| value.split_once('"'))
+            .map(|(text, _)| text.to_owned())
+            .unwrap_or_else(|| panic!("no Start field in {page}"))
+    }
+
     fn outcomes(&self) -> Vec<Result<(), String>> {
         self.setup.outcomes.borrow().clone()
     }
@@ -416,4 +426,119 @@ fn a_zoom_that_the_render_drops_has_the_note_after_the_end() {
         assert_eq!(panel.zooms().len(), 1);
         assert_eq!(panel.html().contains(note), late, "{start}");
     }
+}
+
+/// The buttons of one row of the list.
+#[derive(Clone, Copy)]
+struct RowButtons {
+    edit: ElementId,
+    remove: ElementId,
+}
+
+/// A panel with two zooms. The zoom with the later start was added first, thus
+/// the order of the adds is not the order of the starts.
+struct TwoZooms {
+    panel: Panel,
+    /// The zoom that starts at 20 s, with level 5. It was added first.
+    later: RowButtons,
+    /// The zoom that starts at 10 s, with level 3. It was added last.
+    earlier: RowButtons,
+}
+
+/// Adds a zoom that starts at `start` with `level`, and gives the buttons of its
+/// row.
+fn add_zoom(panel: &mut Panel, start: &str, level: &str) -> RowButtons {
+    let [_, duration, _, first_row, last_row, first_column, last_column, transition] = MARKER_TEXTS;
+    panel.fill([
+        start,
+        duration,
+        level,
+        first_row,
+        last_row,
+        first_column,
+        last_column,
+        transition,
+    ]);
+    panel.click_add();
+    let &[edit, remove] = panel.newest_clicks.as_slice() else {
+        panic!("the row made the buttons {:?}", panel.newest_clicks);
+    };
+    RowButtons { edit, remove }
+}
+
+fn two_zooms() -> TwoZooms {
+    let mut panel = Panel::open();
+    let later = add_zoom(&mut panel, "20", "5");
+    let earlier = add_zoom(&mut panel, "10", "3");
+    TwoZooms {
+        panel,
+        later,
+        earlier,
+    }
+}
+
+#[test]
+fn an_undo_that_removes_the_zoom_in_edit_empties_the_form() {
+    let TwoZooms {
+        mut panel, earlier, ..
+    } = two_zooms();
+    panel.click(earlier.edit);
+    assert!(panel.html().contains("Save Zoom"));
+
+    // The undo removes the zoom that was added last.
+    panel.undo();
+
+    assert_eq!(panel.zooms().len(), 1);
+    let page = panel.html();
+    assert!(page.contains("Add Zoom"), "{page}");
+    assert!(!page.contains("Save Zoom"), "{page}");
+    assert!(!page.contains("Cancel"), "{page}");
+    assert_eq!(panel.start_text(), "", "{page}");
+}
+
+#[test]
+fn a_remove_of_a_different_zoom_keeps_the_edit_and_the_typed_text() {
+    let TwoZooms {
+        mut panel,
+        later,
+        earlier,
+    } = two_zooms();
+    panel.click(later.edit);
+    panel.fill(["31", "4", "6", "1", "2", "3", "4", "0.75"]);
+
+    panel.click(earlier.remove);
+
+    let page = panel.html();
+    assert!(page.contains("Save Zoom"), "{page}");
+    assert_eq!(panel.start_text(), "31", "{page}");
+    panel.click_add();
+    let saved = ZoomMarker {
+        id: ZoomId(1),
+        start: seconds(31.0),
+        duration: seconds(4.0),
+        content: ZoomContent {
+            level: 6.0,
+            region: ZoomRegion {
+                first_row: 1,
+                last_row: 2,
+                first_column: 3,
+                last_column: 4,
+            },
+            transition_duration: seconds(0.75),
+        },
+    };
+    assert_eq!(panel.zooms(), [saved]);
+}
+
+#[test]
+fn the_rows_are_in_the_order_of_the_start() {
+    let TwoZooms { panel, .. } = two_zooms();
+
+    let page = panel.html();
+
+    let position = |level: &str| {
+        page.find(level)
+            .unwrap_or_else(|| panic!("no {level} in {page}"))
+    };
+    assert!(position(">3x<") < position(">5x<"), "{page}");
 }
