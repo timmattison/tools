@@ -339,6 +339,13 @@ async fn a_folder_that_has_no_watch_shows_the_problem() {
     assert!(page.contains("start the editor again"), "{page}");
 }
 
+#[test]
+fn the_editor_of_the_user_gets_the_development_folders() {
+    let folders = vec![PathBuf::from("/build/日本語"), PathBuf::from("/build/b")];
+    let services = Services::desktop(folders.clone());
+    assert_eq!(services.plugins.development(), folders);
+}
+
 /// The form reads the manifest again after a hot reload.
 #[tokio::test]
 async fn the_filter_form_takes_the_new_options_and_the_new_limits_of_a_plugin() {

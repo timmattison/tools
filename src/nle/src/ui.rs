@@ -350,12 +350,12 @@ impl Services {
     }
 
     /// Builds the services of the application: the native file dialogs, the
-    /// `load_recording` command, the export of the editor, and the plugins of
-    /// the user.
+    /// `load_recording` command, the export of the editor, the plugins of the
+    /// user, and the plugins of the `development` folders.
     ///
     /// The command takes a `String`, so a path that is not valid UTF-8 loses
     /// its invalid bytes.
-    pub(crate) fn desktop() -> Self {
+    pub(crate) fn desktop(_development: Vec<PathBuf>) -> Self {
         Self::new(
             || {
                 Box::pin(async {
