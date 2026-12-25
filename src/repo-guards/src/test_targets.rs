@@ -52,6 +52,9 @@ const TEST_DIRECTORY: &str = "tests/integration";
 /// The root file of a target that has a directory of its own.
 const MAIN_FILE: &str = "main.rs";
 
+/// The file of a module that has a directory of its own.
+const MOD_FILE: &str = "mod.rs";
+
 /// The kind that `cargo metadata` gives to an integration test.
 const TEST_KIND: &str = "test";
 
@@ -215,10 +218,10 @@ impl fmt::Display for Report {
                     f,
                     "`{package}` holds `{}`, which no test target compiles, thus its tests never \
                      run\n  \
-                     Fix: add `mod {};` to the module above the file, for example to \
+                     Fix: {} to the module above the file, for example to \
                      {TEST_DIRECTORY}/{MAIN_FILE}, or remove the file.",
                     file.display(),
-                    module_name(file)
+                    mod_line_step(file)
                 ),
                 Fault::EmptyHarness(binary) => writeln!(
                     f,
@@ -239,12 +242,22 @@ impl fmt::Display for Report {
     }
 }
 
-/// The name of the module that the file `file` holds.
-fn module_name(file: &Path) -> String {
-    file.file_stem()
-        .unwrap_or_default()
-        .to_string_lossy()
-        .replace('-', "_")
+/// The step that adds the `mod` line of the file `file`. If the name on the disk
+/// has a hyphen, the step first gives it the name that rustc looks for.
+fn mod_line_step(file: &Path) -> String {
+    // rustc reads `a.rs` or `a/mod.rs` for `mod a;`.
+    let named = match file.parent() {
+        Some(directory) if file.ends_with(MOD_FILE) => directory,
+        _ => file,
+    };
+    let old = named.file_name().unwrap_or_default().to_string_lossy();
+    let new = old.replace('-', "_");
+    let add = format!("add `mod {};`", new.trim_end_matches(".rs"));
+    if new == old {
+        add
+    } else {
+        format!("rename `{}` to `{new}`, and then {add}", named.display())
+    }
 }
 
 /// The fields of a target that the guard reads.
