@@ -137,7 +137,7 @@ screen.
   screen that is in the view. The clip is in the coordinates before the transform,
   thus the page needs no element around the terminal, and the bands stay outside
   the clip. With a scale of 1, the two styles are `none`.
-- `.terminal-container` gets `overflow: hidden`, because a transform makes the
+- `.terminal-container` gets `overflow: clip`, because a transform makes the
   scroll area of the page larger and a `clip-path` does not make it smaller.
 - One layer over the screen holds one element for each zoom. The element covers
   the region, and its shadow dims the other cells.

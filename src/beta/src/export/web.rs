@@ -1769,6 +1769,15 @@ console.log(widths());
         declarations
     }
 
+    /// The `z-index` in the last CSS rule of `selector` in the styles of `page`.
+    fn z_index(page: &str, selector: &str) -> u32 {
+        css_rule(page, selector)
+            .split(';')
+            .find_map(|declaration| declaration.trim().strip_prefix("z-index:"))
+            .and_then(|value| value.trim().parse().ok())
+            .unwrap_or_else(|| panic!("the rule of {selector} has no z-index"))
+    }
+
     #[test]
     fn the_box_of_an_annotated_terminal_gets_the_height_of_the_recording() {
         let html = page(&recording_with_annotations(), false);
@@ -1791,16 +1800,9 @@ console.log(widths());
     #[test]
     fn a_text_of_a_band_goes_over_the_highlights_and_under_an_overlay_text() {
         let html = page(&recording_with_annotations(), false);
-        let z_index = |selector: &str| -> u32 {
-            css_rule(&html, selector)
-                .split(';')
-                .find_map(|declaration| declaration.trim().strip_prefix("z-index:"))
-                .and_then(|value| value.trim().parse().ok())
-                .unwrap_or_else(|| panic!("the rule of {selector} has no z-index"))
-        };
-        let highlights = z_index(".highlight-overlay");
-        let band = z_index(".annotation-band");
-        let overlay = z_index(".annotation-overlay");
+        let highlights = z_index(&html, ".highlight-overlay");
+        let band = z_index(&html, ".annotation-band");
+        let overlay = z_index(&html, ".annotation-overlay");
         assert!(
             highlights < band && band < overlay,
             "highlights {highlights}, band {band}, overlay {overlay}"
@@ -1986,5 +1988,372 @@ for (const speed of ['2', '0.5']) {
 "#;
         let lines = run_node(&recording_that_runs_to_nine_seconds(), epilogue);
         assert_eq!(lines, vec!["2 4", "0.5 4"]);
+    }
+
+    /// A recording with the `zooms`, a JSON list, in the form of its file.
+    fn recording_with_zooms(zooms: &serde_json::Value) -> Recording {
+        let mut file = serde_json::to_value(recording(Vec::new())).expect("serializes");
+        file["zooms"] = zooms.clone();
+        serde_json::from_value(file).expect("the recording loads")
+    }
+
+    /// The JSON that the `nle` editor writes for a zoom from 1 s for 4 s, with a
+    /// transition of 1 s, into rows 6 to 11 and columns 20 to 39.
+    ///
+    /// The cell is 10 by 20 pixels, and the screen is 800 by 480 pixels. At the
+    /// level 2, the center of the region, 300 by 180 px, goes to the center of
+    /// the view, thus the screen moves by -200 px and -120 px.
+    fn zoom_json() -> serde_json::Value {
+        serde_json::json!({
+            "start": 1.0, "duration": 4.0, "level": 2.0,
+            "region": {"first_row": 6, "last_row": 11, "first_column": 20, "last_column": 39},
+            "transition_duration": 1.0,
+        })
+    }
+
+    /// `zoom_json` with the keys of `changes` in place of its own.
+    fn zoom_with(changes: &serde_json::Value) -> serde_json::Value {
+        let mut zoom = zoom_json();
+        let changes = changes.as_object().expect("an object").clone();
+        zoom.as_object_mut().expect("an object").extend(changes);
+        zoom
+    }
+
+    /// The functions that the epilogues of the zoom tests share.
+    const ZOOM_PRELUDE: &str = r#"
+const host = document.getElementById('terminal');
+const dims = () => terminalLayer('zoom-overlay').children;
+const numbers = (text) => (String(text).match(/-?\d+(\.\d+)?(e-?\d+)?/g) || []).map(Number);
+"#;
+
+    /// The lines that the page of `zooms` prints after `epilogue`.
+    fn run_zooms(zooms: &serde_json::Value, epilogue: &str) -> Vec<String> {
+        run_node(
+            &recording_with_zooms(zooms),
+            &format!("{ZOOM_PRELUDE}{epilogue}"),
+        )
+    }
+
+    #[test]
+    fn a_page_embeds_the_zooms_in_its_recording_data() {
+        let zooms = serde_json::json!([zoom_json()]);
+        let html = page(&recording_with_zooms(&zooms), false);
+        let (_, after) = html
+            .split_once("const recording = ")
+            .expect("the recording data");
+        let (json, _) = after
+            .split_once(";\n")
+            .expect("the end of the recording data");
+        let value: serde_json::Value = serde_json::from_str(json).expect("valid json");
+        assert_eq!(value["zooms"], zooms);
+    }
+
+    #[test]
+    fn a_page_of_a_recording_with_no_zoom_holds_no_zoom_code() {
+        for recording in [recording(Vec::new()), recording_with_annotations()] {
+            let html = page(&recording, false);
+            assert!(!html.to_lowercase().contains("zoom"));
+            assert!(!html.contains("overflow: clip"));
+        }
+    }
+
+    #[test]
+    fn a_page_with_a_zoom_and_no_annotation_holds_no_annotation_code() {
+        let html = page(
+            &recording_with_zooms(&serde_json::json!([zoom_json()])),
+            false,
+        );
+        assert!(html.contains("ZoomLayer"));
+        assert!(!html.contains("AnnotationLayer"));
+        assert!(!html.contains("annotation-band"));
+        assert!(!html.contains("annotationOpacity"));
+    }
+
+    #[test]
+    fn the_view_moves_into_the_region_and_back_under_node() {
+        let epilogue = r#"
+for (const time of [0.5, 1, 1.25, 1.5, 2, 3, 4, 4.5, 5]) {
+    player.seekTo(time);
+    const [dim = makeElement('div')] = dims();
+    console.log(`${time} ${host.style.transform} | ${dim.style.opacity} ${dim.style.visibility}`);
+}
+"#;
+        let lines = run_zooms(&serde_json::json!([zoom_json()]), epilogue);
+        // At a quarter of the transition, the ease is at 0.15625 of the way.
+        assert_eq!(
+            lines,
+            [
+                "0.5 none | 0 hidden",
+                "1 none | 0 hidden",
+                "1.25 translate(-31.25px, -18.75px) scale(1.15625) | 0.15625 visible",
+                "1.5 translate(-100px, -60px) scale(1.5) | 0.5 visible",
+                "2 translate(-200px, -120px) scale(2) | 1 visible",
+                "3 translate(-200px, -120px) scale(2) | 1 visible",
+                "4 translate(-200px, -120px) scale(2) | 1 visible",
+                "4.5 translate(-100px, -60px) scale(1.5) | 0.5 visible",
+                "5 none | 0 hidden",
+            ]
+        );
+    }
+
+    #[test]
+    fn the_view_shows_exactly_the_area_of_the_screen_during_a_zoom_under_node() {
+        // The clip is before the transform. Thus the transform of each corner of
+        // the clip must give a corner of the screen.
+        let epilogue = r#"
+for (const time of [0.5, 1.25, 1.5, 3, 4.75, 5]) {
+    player.seekTo(time);
+    const [x, y, scale] = numbers(host.style.transform);
+    const corners = numbers(host.style.clipPath).map((value, index) =>
+        Math.round((value * scale + (index % 2 ? y : x)) * 1000) / 1000);
+    console.log(`${time} ${corners.join(' ') || host.style.clipPath}`);
+}
+"#;
+        let lines = run_zooms(&serde_json::json!([zoom_json()]), epilogue);
+        let screen = "0 0 800 0 800 480 0 480";
+        assert_eq!(
+            lines,
+            [
+                "0.5 none".to_owned(),
+                format!("1.25 {screen}"),
+                format!("1.5 {screen}"),
+                format!("3 {screen}"),
+                format!("4.75 {screen}"),
+                "5 none".to_owned(),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_zoom_dims_each_cell_outside_its_region_under_node() {
+        let epilogue = r#"
+const overlay = terminalLayer('zoom-overlay');
+console.log(overlay.style.width);
+for (const { className, style } of dims()) {
+    const { left, top, width, height, boxShadow } = style;
+    console.log(JSON.stringify([className, left, top, width, height, boxShadow]));
+}
+"#;
+        let lines = run_zooms(&serde_json::json!([zoom_json()]), epilogue);
+        // The shadow is as wide as the width and the height of the screen
+        // together, thus it covers the screen from each region.
+        assert_eq!(
+            lines,
+            [
+                "800px",
+                r#"["zoom-dim","200px","120px","200px","120px","0 0 0 1280px rgba(0, 0, 0, 0.6)"]"#,
+            ]
+        );
+    }
+
+    /// Print the transform of the screen when the zoom is at its full level.
+    const FULL_LEVEL_EPILOGUE: &str = r#"
+player.seekTo(3);
+console.log(`${host.style.transform} | ${dims().map((dim) => dim.style.opacity).join(' ')}`);
+"#;
+
+    #[test]
+    fn the_target_of_a_zoom_obeys_its_level_its_region_and_the_edges_under_node() {
+        let region = |first_row: u16, last_row: u16, first_column: u16, last_column: u16| {
+            serde_json::json!({
+                "first_row": first_row, "last_row": last_row,
+                "first_column": first_column, "last_column": last_column,
+            })
+        };
+        for (case, changes, expected) in [
+            (
+                "a region in the top left corner keeps the edges of the screen",
+                serde_json::json!({"region": region(0, 1, 0, 3)}),
+                "translate(0px, 0px) scale(2) | 1",
+            ),
+            (
+                "a region in the bottom right corner keeps the edges of the screen",
+                serde_json::json!({"region": region(22, 23, 76, 79)}),
+                "translate(-800px, -480px) scale(2) | 1",
+            ),
+            (
+                "a region that is too wide for the level gets the scale that fits it",
+                serde_json::json!({"level": 8.0, "region": region(6, 11, 0, 63)}),
+                "translate(0px, -75px) scale(1.25) | 1",
+            ),
+            (
+                "a region that is too high for the level gets the scale that fits it",
+                serde_json::json!({"level": 8.0, "region": region(0, 15, 20, 39)}),
+                "translate(-50px, 0px) scale(1.5) | 1",
+            ),
+            (
+                "a region outside the screen becomes the last cell",
+                serde_json::json!({"region": region(50, 60, 100, 200)}),
+                "translate(-800px, -480px) scale(2) | 1",
+            ),
+            (
+                "a region that ends before its start gets its first cell",
+                serde_json::json!({"region": region(11, 2, 40, 3)}),
+                "translate(-410px, -220px) scale(2) | 1",
+            ),
+            (
+                "a level of 1 only dims",
+                serde_json::json!({"level": 1.0}),
+                "none | 1",
+            ),
+            (
+                "a level below 1 becomes 1",
+                serde_json::json!({"level": 0.5}),
+                "none | 1",
+            ),
+            (
+                "a level above 8 becomes 8",
+                serde_json::json!({"level": 20.0, "region": region(0, 0, 0, 0)}),
+                "translate(0px, 0px) scale(8) | 1",
+            ),
+        ] {
+            let zooms = serde_json::json!([zoom_with(&changes)]);
+            assert_eq!(run_zooms(&zooms, FULL_LEVEL_EPILOGUE), [expected], "{case}");
+        }
+    }
+
+    #[test]
+    fn a_transition_lasts_at_most_half_the_zoom_and_0_s_gives_a_jump_under_node() {
+        let epilogue = r#"
+for (const time of [1, 2, 3, 4, 4.5]) {
+    player.seekTo(time);
+    console.log(`${time} ${dims().map((dim) => dim.style.opacity).join(' ')}`);
+}
+"#;
+        let run = |seconds: f64| {
+            let zoom = zoom_with(&serde_json::json!({"transition_duration": seconds}));
+            run_zooms(&serde_json::json!([zoom]), epilogue)
+        };
+        // Half of the 4 s is 2 s, thus 3 s is at the full level.
+        assert_eq!(run(9.0), ["1 0", "2 0.5", "3 1", "4 0.5", "4.5 0.15625"]);
+        assert_eq!(run(0.0), ["1 1", "2 1", "3 1", "4 1", "4.5 1"]);
+    }
+
+    #[test]
+    fn a_later_zoom_goes_over_an_earlier_one_with_no_jump_under_node() {
+        // The first zoom is from 1 s to 5 s. The second one starts at 3 s, and
+        // it is at its full level when the first one ends. The file holds them in
+        // the reverse order.
+        let second = zoom_with(&serde_json::json!({
+            "start": 3.0, "duration": 5.0, "level": 4.0,
+            "region": {"first_row": 0, "last_row": 5, "first_column": 0, "last_column": 19},
+        }));
+        let epilogue = r#"
+for (const time of [3, 3.5, 4, 4.5, 6, 7.5]) {
+    player.seekTo(time);
+    console.log(`${time} ${host.style.transform} | ${dims().map((dim) => dim.style.opacity).join(' ')}`);
+}
+"#;
+        let lines = run_zooms(&serde_json::json!([second, zoom_json()]), epilogue);
+        // The opacities are the second zoom, then the first one.
+        assert_eq!(
+            lines,
+            [
+                "3 translate(-200px, -120px) scale(2) | 0 1",
+                "3.5 translate(-100px, -60px) scale(3) | 0.5 0.5",
+                "4 translate(0px, 0px) scale(4) | 1 0",
+                "4.5 translate(0px, 0px) scale(4) | 1 0",
+                "6 translate(0px, 0px) scale(4) | 1 0",
+                "7.5 translate(0px, 0px) scale(2.5) | 0.5 0",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_zoom_with_no_time_shows_nothing_under_node() {
+        // JSON has no NaN. A zoom of a file that a person wrote can start below 0.
+        let zooms = serde_json::json!([
+            zoom_with(&serde_json::json!({"start": -1.0})),
+            zoom_with(&serde_json::json!({"duration": 0.0})),
+            zoom_json(),
+        ]);
+        let lines = run_zooms(&zooms, FULL_LEVEL_EPILOGUE);
+        assert_eq!(lines, ["translate(-200px, -120px) scale(2) | 1"]);
+    }
+
+    #[test]
+    fn a_page_with_a_zoom_keeps_the_size_of_the_recording_and_a_resize_moves_the_view_under_node() {
+        let epilogue = r#"
+const line = () => {
+    const { cols, rows, options } = player.terminal;
+    const [dim = makeElement('div')] = dims();
+    const { left, top, width, height } = dim.style;
+    console.log(`${cols} ${rows} ${options.fontSize} | ${host.style.transform} | ${[left, top, width, height].join(' ')}`);
+};
+player.seekTo(3);
+line();
+viewport.width = 400;
+window.listeners.resize();
+line();
+"#;
+        let lines = run_zooms(&serde_json::json!([zoom_json()]), epilogue);
+        assert_eq!(
+            lines,
+            [
+                "80 24 14 | translate(-200px, -120px) scale(2) | 200px 120px 200px 120px",
+                "80 24 7 | translate(-100px, -60px) scale(2) | 100px 60px 100px 60px",
+            ]
+        );
+    }
+
+    #[test]
+    fn the_player_keeps_running_until_the_last_zoom_ends_under_node() {
+        // The zoom ends at 5 s, and then it lasts past the duration of 10 s.
+        let epilogue = r#"
+player.isPlaying = true;
+for (const time of TIMES) {
+    player.startTime = Date.now() - time * 1000;
+    player.animate();
+    console.log(`${time} ${player.isPlaying}`);
+}
+"#;
+        for (duration, times, expected) in [
+            (4.0, "[4, 6]", ["4 true", "6 false"]),
+            (99.0, "[9, 11]", ["9 true", "11 false"]),
+        ] {
+            let zoom = zoom_with(&serde_json::json!({"duration": duration}));
+            let lines = run_zooms(
+                &serde_json::json!([zoom]),
+                &epilogue.replace("TIMES", times),
+            );
+            assert_eq!(lines, expected, "a duration of {duration} s");
+        }
+    }
+
+    #[test]
+    fn the_layers_over_the_terminal_are_in_the_element_that_zooms_under_node() {
+        // The transform of `#terminal` moves its children. The bands are beside
+        // it, thus they stay.
+        let mut recording = recording_with_zooms(&serde_json::json!([zoom_json()]));
+        recording.annotations = recording_with_annotations().annotations;
+        let highlights = recording_with_highlights(HIGHLIGHTS_JSON).annotations;
+        recording.annotations.extend(highlights);
+        let epilogue = r#"
+const host = document.getElementById('terminal');
+console.log(host.children.map((e) => e.className).sort().join(' '));
+console.log(host.parentNode.children.map((e) => e.className || 'terminal').join(' '));
+"#;
+        assert_eq!(
+            run_node(&recording, epilogue),
+            [
+                "annotation-overlay highlight-overlay zoom-overlay",
+                "annotation-band terminal annotation-band",
+            ]
+        );
+    }
+
+    #[test]
+    fn the_styles_of_a_zoom_put_the_dim_under_the_highlights_and_stop_a_scroll_of_the_page() {
+        let mut recording = recording_with_zooms(&serde_json::json!([zoom_json()]));
+        recording.annotations = recording_with_annotations().annotations;
+        let html = page(&recording, false);
+        assert!(css_rule(&html, ".terminal-container").contains("overflow: clip;"));
+        let terminal = css_rule(&html, "#terminal");
+        assert!(terminal.contains("height: auto;"), "{terminal}");
+        assert!(terminal.contains("transform-origin: 0 0;"), "{terminal}");
+        let dim = z_index(&html, ".zoom-overlay");
+        let highlights = z_index(&html, ".highlight-overlay");
+        assert!(dim < highlights, "dim {dim}, highlights {highlights}");
+        assert!(css_rule(&html, ".zoom-overlay").contains("pointer-events: none;"));
     }
 }
