@@ -493,7 +493,7 @@ mod tests {
         stale_after: NEVER_STALE,
         // Mutual exclusion has to outlast the deliberate hold below on a loaded
         // machine; giving up early would fail the test for the wrong reason.
-        wait_at_most: Duration::from_secs(30),
+        wait_at_most: testwait::EVENT_BOUND,
         retry_every: TEST_BACKOFF,
     };
 
