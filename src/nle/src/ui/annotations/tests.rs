@@ -281,6 +281,7 @@ fn root() -> Element {
 /// this order is not the page order.
 const START: usize = 0;
 const DURATION: usize = 1;
+const KIND: usize = 2;
 const TEXT: usize = 2;
 const INPUT_COUNT: usize = 12;
 
@@ -293,6 +294,8 @@ struct Panel {
     inputs: Vec<ElementId>,
     /// The click listeners that the newest render created.
     newest_clicks: Vec<ElementId>,
+    /// The input listeners that the newest render created.
+    newest_inputs: Vec<ElementId>,
     outcomes: Outcomes,
     annotations: Markers,
     loaded: Loaded,
@@ -319,6 +322,7 @@ impl Panel {
             clicks: Vec::new(),
             inputs: Vec::new(),
             newest_clicks: Vec::new(),
+            newest_inputs: Vec::new(),
             outcomes,
             annotations,
             loaded,
@@ -330,17 +334,20 @@ impl Panel {
     /// Keeps the id of each new listener in `edits`.
     fn note_listeners(&mut self, edits: &[Mutation]) {
         let mut created_clicks = Vec::new();
+        let mut created_inputs = Vec::new();
         for edit in edits {
             if let Mutation::NewEventListener { name, id } = edit {
                 match name.as_str() {
                     "click" => created_clicks.push(*id),
-                    "input" => self.inputs.push(*id),
+                    "input" => created_inputs.push(*id),
                     _ => {}
                 }
             }
         }
         self.clicks.extend(&created_clicks);
         self.newest_clicks = created_clicks;
+        self.inputs.extend(&created_inputs);
+        self.newest_inputs = created_inputs;
     }
 
     fn render(&mut self) {
@@ -373,6 +380,14 @@ impl Panel {
     fn field(&self, index: usize) -> ElementId {
         assert_eq!(self.inputs.len(), INPUT_COUNT, "{:?}", self.inputs);
         self.inputs[index]
+    }
+
+    /// Selects the kind with the value `kind` in a panel that shows the fields
+    /// of a text. Gives the inputs of the fields of that kind, in the order of
+    /// their creation.
+    fn select_kind(&mut self, kind: &str) -> Vec<ElementId> {
+        self.type_into(self.field(KIND), kind);
+        self.newest_inputs.clone()
     }
 
     /// The Add Annotation button, which is also the Save Annotation button.
@@ -807,4 +822,50 @@ fn the_arrow_pointer_preset_adds_its_arrow() {
         AnnotationPreset::ArrowPointer.content(String::new())
     );
     assert_eq!((added.start.get(), added.duration.get()), (4.0, 3.0));
+}
+
+/// The label of each field of `page`, in the order of the page.
+fn field_labels(page: &str) -> Vec<&str> {
+    page.split(r#"<label class="annotation-field">"#)
+        .skip(1)
+        .filter_map(|field| field.split('<').next())
+        .collect()
+}
+
+#[test]
+fn the_form_shows_only_the_fields_of_its_kind() {
+    let text: &[&str] = &[
+        "Text",
+        "Position",
+        "Row",
+        "Column",
+        "Background",
+        "Text color",
+        "Font scale",
+        "Corner radius",
+    ];
+    let boxed: &[&str] = &[
+        "First row",
+        "Last row",
+        "First column",
+        "Last column",
+        "Color",
+    ];
+    let arrow: &[&str] = &["Row", "Column", "Direction", "Color"];
+    for (kind, fields) in [
+        ("text", text),
+        ("rows", &["First row", "Last row"]),
+        ("box", boxed),
+        ("arrow", arrow),
+    ] {
+        let mut panel = Panel::open();
+        panel.select_kind(kind);
+        let expected = [
+            &["Start", "Duration", "Kind"],
+            fields,
+            &["Transition", "Fade time"],
+        ]
+        .concat();
+        assert_eq!(field_labels(&panel.html()), expected, "{kind}");
+    }
 }
