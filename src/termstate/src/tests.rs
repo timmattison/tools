@@ -1667,7 +1667,7 @@ fn il_and_dl_move_only_the_rows_from_the_cursor_to_the_bottom_margin() {
 fn a_count_above_the_rows_costs_no_more_than_the_rows() {
     // The clamped code takes milliseconds. The code with no clamp takes minutes
     // in a debug build. Thus a loaded machine does not fail this wide bound.
-    const COUNT_BOUND: Duration = Duration::from_secs(30);
+    const COUNT_BOUND: Duration = testwait::EVENT_BOUND;
 
     let (sender, receiver) = mpsc::channel();
     std::thread::spawn(move || {

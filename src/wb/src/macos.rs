@@ -515,8 +515,11 @@ mod tests {
 
     #[test]
     fn the_cpu_time_of_this_process_agrees_with_getrusage() {
+        /// The time for which the test uses the CPU before it reads a counter.
+        const SETTLE_ON_THE_CPU: Duration = Duration::from_millis(50);
+
         let mut kernel = MacKernel::new().expect("the timebase of this Mac");
-        let busy_until = Instant::now() + Duration::from_millis(50);
+        let busy_until = Instant::now() + SETTLE_ON_THE_CPU;
         while Instant::now() < busy_until {
             std::hint::black_box(());
         }
@@ -638,15 +641,17 @@ mod tests {
     struct Sleeper(std::process::Child);
 
     impl Sleeper {
-        /// Starts `sleep 30`.
+        /// Starts `sleep`.
         fn start() -> Self {
             Self::start_program("sleep")
         }
 
-        /// Starts `program 30`, a program that sleeps for 30 s.
+        /// Starts `program` with [`testwait::PARTNER_LIFE`] in seconds as its
+        /// argument. The program sleeps for that time, thus it outlives the
+        /// waits of a test.
         fn start_program(program: &str) -> Self {
             let child = childenv::fixture_command(program)
-                .arg("30")
+                .arg(testwait::PARTNER_LIFE.as_secs().to_string())
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null())
@@ -660,11 +665,11 @@ mod tests {
             self.0.id()
         }
 
-        /// Waits up to 10 s for a state change of the child that `wanted`
-        /// accepts. `flags` tells `waitpid` which changes to report.
+        /// Waits up to [`testwait::EVENT_BOUND`] for a state change of the child
+        /// that `wanted` accepts. `flags` tells `waitpid` which changes to report.
         fn reports(&self, flags: libc::c_int, wanted: impl Fn(libc::c_int) -> bool) -> bool {
             let pid = libc::pid_t::try_from(self.pid()).expect("a pid fits");
-            let deadline = Instant::now() + Duration::from_secs(10);
+            let deadline = Instant::now() + testwait::EVENT_BOUND;
             while Instant::now() < deadline {
                 let mut status = 0;
                 // SAFETY: `status` is valid for writes, and the child is not

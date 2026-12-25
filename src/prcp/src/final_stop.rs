@@ -611,7 +611,7 @@ mod tests {
     use tempfile::TempDir;
 
     /// How long a wait of a test lasts. It bounds a hang.
-    const HANG_LIMIT: Duration = Duration::from_secs(60);
+    const HANG_LIMIT: Duration = testwait::EVENT_BOUND;
 
     /// Start the removal of a run that has no sources.
     fn start_empty_removal(final_stop: &FinalStop) -> Option<Removal<'_>> {

@@ -3138,7 +3138,7 @@ mod tests {
     /// rounds before the first turn, so the round limit stops it. A short value
     /// expires on a loaded machine before the run reads the first round, and
     /// the destination that answered then counts no answer.
-    const TARGET_TIMEOUT: Duration = Duration::from_secs(60);
+    const TARGET_TIMEOUT: Duration = testwait::EVENT_BOUND;
 
     /// The target timeout of a test whose destination sends no round, so the
     /// deadline is what stops it. The value is short, because the test waits

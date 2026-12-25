@@ -6420,9 +6420,10 @@ mod run_tests {
 
         /// Longest the hook waits to be told, in units of its own poll.
         /// Bounded so a runner that reports nothing until the child exits
-        /// fails this test in a few seconds instead of deadlocking it: the
-        /// runner would be waiting for a hook that is waiting for the runner.
-        const GATE_POLLS: u32 = 100;
+        /// fails this test instead of deadlocking it: the runner would be
+        /// waiting for a hook that is waiting for the runner. Each poll is
+        /// 0.2 s, so the bound is 60 s, the value of [`testwait::EVENT_BOUND`].
+        const GATE_POLLS: u32 = 300;
 
         #[test]
         fn the_runner_reports_a_line_while_the_push_is_still_running() {
@@ -6582,7 +6583,7 @@ exit 1"#,
             let mut lines = Vec::new();
             loop {
                 match rx
-                    .recv_timeout(Duration::from_secs(60))
+                    .recv_timeout(testwait::EVENT_BOUND)
                     .expect("the callbacks must fire")
                 {
                     Report::Line(line) => lines.push(line),
@@ -6621,7 +6622,7 @@ exit 1"#,
         );
 
         let outcome = rx
-            .recv_timeout(std::time::Duration::from_secs(60))
+            .recv_timeout(testwait::EVENT_BOUND)
             .expect("the callback must fire when the push finishes");
         assert!(outcome.success, "push failed: {}", outcome.output);
         assert!(origin_has_feature(origin.path()));

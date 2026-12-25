@@ -520,9 +520,9 @@ fn a_manifest_that_is_not_a_regular_file_is_refused() {
     assert!(error.to_string().contains("not a regular file"), "{error}");
 }
 
-/// The time that the open of a folder with a FIFO can take.
+/// The time that the open of a folder with a FIFO can take. It only catches a hang.
 #[cfg(unix)]
-const OPEN_LIMIT: std::time::Duration = std::time::Duration::from_secs(20);
+const OPEN_LIMIT: std::time::Duration = testwait::EVENT_BOUND;
 
 #[cfg(unix)]
 #[test]

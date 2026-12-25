@@ -1780,7 +1780,7 @@ mod tests {
     use crate::billing::EnterpriseSlug;
 
     /// A time limit that no stub that finishes comes near.
-    const GENEROUS_LIMIT: Duration = Duration::from_secs(60);
+    const GENEROUS_LIMIT: Duration = testwait::EVENT_BOUND;
 
     /// Writes an executable `#!/bin/sh` script into `dir` and returns its path.
     fn write_stub(dir: &TempDir, name: &str, body: &str) -> std::path::PathBuf {

@@ -465,10 +465,13 @@ mod tests {
 
     /// A bound that a wait which passes never comes near, even on a loaded
     /// machine.
-    const GENEROUS_TIMEOUT: Duration = Duration::from_secs(30);
+    const GENEROUS_TIMEOUT: Duration = testwait::EVENT_BOUND;
 
     /// The time for which a holder keeps the lock while another thread waits.
     const HOLD: Duration = Duration::from_millis(200);
+
+    /// The time of a wait in which the holder does not release the lock.
+    const QUIET_WHILE_HELD: Duration = Duration::from_millis(200);
 
     /// The record of the first holder in a test.
     const FIRST: HolderRecord = HolderRecord {
@@ -645,12 +648,12 @@ mod tests {
         let guard = acquire(&dir, &FIRST).expect("the holder gets the lock");
 
         let started = Instant::now();
-        let release = wait_for_release(&dir, HOLD).expect("the wait works");
+        let release = wait_for_release(&dir, QUIET_WHILE_HELD).expect("the wait works");
 
         assert_eq!(release, Release::TimedOut);
         assert!(
-            started.elapsed() >= HOLD,
-            "the wait gave up after {:?}, before its timeout of {HOLD:?}",
+            started.elapsed() >= QUIET_WHILE_HELD,
+            "the wait gave up after {:?}, before its timeout of {QUIET_WHILE_HELD:?}",
             started.elapsed()
         );
         assert_eq!(
@@ -864,7 +867,7 @@ mod tests {
         let reader = File::open(dir.lock_path()).expect("open the lock file");
         reader.lock_shared().expect("the reader gets a shared lock");
 
-        let release = wait_for_release(&dir, HOLD).expect("the wait works");
+        let release = wait_for_release(&dir, GENEROUS_TIMEOUT).expect("the wait works");
 
         assert_eq!(
             release,

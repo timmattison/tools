@@ -255,7 +255,7 @@ mod tests {
     const WINDOW: Duration = Duration::from_secs(60);
 
     /// How long a test waits for a command to write a file or to fail.
-    const WAIT_LIMIT: Duration = Duration::from_secs(60);
+    const WAIT_LIMIT: Duration = testwait::EVENT_BOUND;
 
     /// Builds an opener from the value of `BROWSER`. Its system opener
     /// records each address and never starts a real browser.

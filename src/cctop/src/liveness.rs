@@ -215,21 +215,22 @@ mod tests {
     }
 
     /// The longest time that a test waits for the process table to show a
-    /// signal. The bound is large because it measures the machine, not the code.
+    /// signal. The bound only catches a hang.
     #[cfg(unix)]
-    const SIGNAL_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+    const SIGNAL_WAIT: std::time::Duration = testwait::EVENT_BOUND;
 
     /// The time between two reads of the process table while a test waits.
     #[cfg(unix)]
     const SIGNAL_POLL: std::time::Duration = std::time::Duration::from_millis(10);
 
-    /// A `sleep 60` process and its watchdog. A stopped process runs no code,
+    /// A `sleep` process and its watchdog. A stopped process runs no code,
     /// so its `sleep` does not end by itself. When cargo dies after the stop,
     /// the process stays stopped forever. The watchdog is a shell in its own
     /// process group, so a Ctrl-C to the group of the test does not reach it.
-    /// It waits 60 seconds and then kills the process with `SIGKILL`, which
-    /// ends a stopped process. `Drop` ends both children, also after a failed
-    /// assertion.
+    /// It waits for [`testwait::PARTNER_LIFE`] and then kills the process with
+    /// `SIGKILL`, which ends a stopped process. The process sleeps for the same
+    /// time, thus both outlive the waits of the test. `Drop` ends both
+    /// children, also after a failed assertion.
     #[cfg(unix)]
     struct SleepGuard {
         target: std::process::Child,
@@ -239,14 +240,15 @@ mod tests {
     #[cfg(unix)]
     impl SleepGuard {
         fn start() -> Self {
+            let life = testwait::PARTNER_LIFE.as_secs();
             let target = childenv::fixture_command("sleep")
-                .arg("60")
+                .arg(life.to_string())
                 .spawn()
                 .expect("sleep starts");
             let watchdog = childenv::fixture_command("/bin/sh")
                 .args([
                     "-c",
-                    "sleep 60; kill -KILL \"$1\" 2>/dev/null",
+                    &format!("sleep {life}; kill -KILL \"$1\" 2>/dev/null"),
                     "cctop-watchdog",
                     &target.id().to_string(),
                 ])

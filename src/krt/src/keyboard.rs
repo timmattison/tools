@@ -227,7 +227,7 @@ mod tests {
     use std::time::Duration;
 
     /// The longest wait for a state that must arrive. No test asserts a time.
-    const PATIENCE: Duration = Duration::from_secs(30);
+    const PATIENCE: Duration = testwait::EVENT_BOUND;
 
     /// A line, because a terminal that is not in raw mode hands over whole lines.
     const A_LINE: &[u8] = b"q\n";

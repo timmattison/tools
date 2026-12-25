@@ -1599,6 +1599,7 @@ dependencies = [
  "serde_json",
  "sysinfo",
  "tempfile",
+ "testwait",
  "thiserror 2.0.21",
  "unicode-width",
 ]
@@ -5938,6 +5939,7 @@ dependencies = [
  "shellquote",
  "shlex 2.0.1",
  "tempfile",
+ "testwait",
  "textfit",
  "thiserror 2.0.21",
  "toml 0.8.23",
@@ -8199,6 +8201,7 @@ dependencies = [
  "tempfile",
  "termstate",
  "termvideo",
+ "testwait",
  "thiserror 2.0.21",
  "tokio",
  "unicode-width",
@@ -9655,6 +9658,7 @@ dependencies = [
  "tempfile",
  "termbar",
  "testcolor",
+ "testwait",
  "tokio",
  "walkdir",
 ]
@@ -10822,6 +10826,7 @@ dependencies = [
  "childenv",
  "gitscratch",
  "tempfile",
+ "testwait",
  "wait-timeout",
 ]
 
@@ -11168,6 +11173,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "termsize",
+ "testwait",
  "thiserror 2.0.21",
  "toml 0.8.23",
  "unicode-width",
@@ -12708,6 +12714,7 @@ version = "0.1.0"
 dependencies = [
  "indicatif",
  "termsize",
+ "testwait",
  "thiserror 2.0.21",
  "tokio",
  "unicode-width",
@@ -12732,6 +12739,7 @@ dependencies = [
  "libc",
  "png 0.18.1",
  "termsize",
+ "testwait",
  "thiserror 2.0.21",
 ]
 
@@ -12803,6 +12811,7 @@ name = "termstate"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "testwait",
  "unicode-width",
  "vte",
 ]
@@ -13758,6 +13767,7 @@ dependencies = [
  "serde_json",
  "tabled",
  "tempfile",
+ "testwait",
  "tokio",
  "toml 0.8.23",
  "toml_edit 0.22.27",

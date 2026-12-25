@@ -31,7 +31,7 @@ use crate::types::{
 const PLUGIN_KIND: &str = "plugin:under-test";
 
 /// The time that a call with a wait of one hour can take.
-const WAIT_LIMIT: Duration = Duration::from_secs(60);
+const WAIT_LIMIT: Duration = testwait::EVENT_BOUND;
 
 fn load_with(package: &str, limits: Limits) -> LoadedPlugin {
     let folder = install(package);

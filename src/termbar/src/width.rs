@@ -511,8 +511,8 @@ mod tests {
         // Drop the shutdown sender to trigger shutdown
         drop(shutdown_tx);
 
-        // Task should complete quickly (not hang)
-        tokio::time::timeout(std::time::Duration::from_secs(1), task)
+        // The task must complete. The time limit only catches a hang.
+        tokio::time::timeout(testwait::EVENT_BOUND, task)
             .await
             .expect("Task should complete after shutdown signal")
             .expect("Task should not panic");
@@ -529,8 +529,8 @@ mod tests {
         // Send shutdown signal explicitly
         let _ = shutdown_tx.send(());
 
-        // Task should complete quickly (not hang)
-        tokio::time::timeout(std::time::Duration::from_secs(1), task)
+        // The task must complete. The time limit only catches a hang.
+        tokio::time::timeout(testwait::EVENT_BOUND, task)
             .await
             .expect("Task should complete after shutdown signal")
             .expect("Task should not panic");

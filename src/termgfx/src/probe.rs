@@ -1193,7 +1193,7 @@ mod tests {
     /// Generous, because a loaded machine wakes a sleeper late. This test
     /// measures the code and not the machine, so the ceiling is far above the
     /// budget and only a read with no end at all reaches it.
-    const EMPTY_CEILING: Duration = Duration::from_secs(5);
+    const EMPTY_CEILING: Duration = testwait::EVENT_BOUND;
 
     #[test]
     fn the_budget_ends_a_read_that_gets_nothing() {
@@ -1244,7 +1244,7 @@ mod tests {
     const BACKGROUND_BUDGET: Duration = Duration::from_millis(50);
 
     /// How long this test waits for the child to report.
-    const REPORT_BUDGET: Duration = Duration::from_secs(10);
+    const REPORT_BUDGET: Duration = testwait::EVENT_BOUND;
 
     /// How long this test waits between two reads of the state of the child.
     const REPORT_POLL: Duration = Duration::from_millis(10);

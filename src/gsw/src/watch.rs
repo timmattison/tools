@@ -10530,9 +10530,8 @@ mod push_loop_tests {
     /// costs a passing run nothing. The bound is for a late wake only: a
     /// loaded machine can hold the thread of the loop for seconds. A loop that
     /// never wakes fails at each bound, thus a test must not let the speed of
-    /// the machine decide whether the loop wakes. It is 60 seconds, as
-    /// `ANSWER_DEADLINE` in `shell.rs` is.
-    const RESCUE_AFTER: Duration = Duration::from_secs(60);
+    /// the machine decide whether the loop wakes.
+    const RESCUE_AFTER: Duration = testwait::EVENT_BOUND;
 
     /// The command the probe found, which is what binds the `G` key.
     fn found_command() -> crate::shell::ShellCommand {
@@ -12624,26 +12623,26 @@ mod push_loop_tests {
         });
 
         let pushes = done_rx
-            .recv_timeout(Duration::from_secs(10))
+            .recv_timeout(testwait::EVENT_BOUND)
             .expect("Ctrl-C must end the loop rather than leave it blocked");
         assert!(pushes.is_empty(), "ctrl-c must not push");
     }
 
     /// The gap between two filesystem events of the stream of
-    /// [`paints_the_key_while_a_stream_runs`].
-    /// It is shorter than [`DEBOUNCE`], so the channel never stays quiet for
+    /// [`paints_the_key_while_a_stream_runs`]. In each gap, the stream looks for
+    /// the frame of its key. It is shorter than [`DEBOUNCE`], so the channel never stays quiet for
     /// a full debounce window while the stream runs.
-    const STREAM_GAP: Duration = Duration::from_millis(50);
+    const STREAM_POLL: Duration = Duration::from_millis(50);
 
     /// How long that stream runs at most when the frame of its key does not
     /// appear. A loop that paints the key at once stops the stream long
     /// before this bound.
-    const STREAM_BOUND: Duration = Duration::from_secs(5);
+    const STREAM_BOUND: Duration = testwait::EVENT_BOUND;
 
     /// Whether the question of `P` is painted while a stream of filesystem
     /// events runs.
     ///
-    /// A thread sends [`Event::FsChanged`] each [`STREAM_GAP`], and `P` after
+    /// A thread sends [`Event::FsChanged`] each [`STREAM_POLL`], and `P` after
     /// the first `events_before_the_key` of them. The loop drains with the real
     /// [`DEBOUNCE`]. The thread stops when the question of `P` is painted, or
     /// at [`STREAM_BOUND`]. Then it sends [`Event::Quit`], so the loop ends in
@@ -12660,7 +12659,7 @@ mod push_loop_tests {
                 }
                 tx.send(Event::FsChanged).expect("send a filesystem event");
                 sent += 1;
-                match painted_rx.recv_timeout(STREAM_GAP) {
+                match painted_rx.recv_timeout(STREAM_POLL) {
                     Ok(()) => break true,
                     Err(RecvTimeoutError::Timeout) if Instant::now() < give_up_at => {}
                     Err(_) => break false,
@@ -15124,22 +15123,22 @@ mod push_loop_tests {
 
     /// How long a held registration waits for its release before it ends on
     /// its own. A loop that waits for the registration ends only after this
-    /// bound, so the test fails rather than blocks. A loop that does not wait
-    /// ends long before it.
-    const HOLD_BOUND: Duration = Duration::from_secs(10);
+    /// time, so the test fails rather than blocks. The time is longer than the
+    /// waits of the test together, so a loop that does not wait ends before it.
+    const HOLD_LIFE: Duration = testwait::PARTNER_LIFE;
 
     /// How a held registration ended.
     #[derive(Debug, PartialEq, Eq)]
     enum HoldEnd {
         /// The test released it, or let it go.
         Released,
-        /// Nobody released it within [`HOLD_BOUND`].
+        /// Nobody released it within [`HOLD_LIFE`].
         TimedOut,
     }
 
     /// A registration that the test holds open, as the walk of `notify` holds
     /// the registration of a large worktree open. The registration ends when
-    /// the test releases it, or after [`HOLD_BOUND`]. It sends no watcher.
+    /// the test releases it, or after [`HOLD_LIFE`]. It sends no watcher.
     struct Hold {
         /// Says that the registration started to run.
         started: Receiver<()>,
@@ -15157,7 +15156,7 @@ mod push_loop_tests {
             let (ended_tx, ended) = mpsc::channel();
             let registration = Registration::new(move |_generation| {
                 let _ = started_tx.send(());
-                let end = match release_rx.recv_timeout(HOLD_BOUND) {
+                let end = match release_rx.recv_timeout(HOLD_LIFE) {
                     Err(RecvTimeoutError::Timeout) => HoldEnd::TimedOut,
                     Ok(()) | Err(RecvTimeoutError::Disconnected) => HoldEnd::Released,
                 };
@@ -15173,24 +15172,25 @@ mod push_loop_tests {
             )
         }
 
-        /// Wait until the registration started, for at most [`HOLD_BOUND`],
-        /// and say whether it still waits for its release.
+        /// Wait until the registration started, for at most
+        /// [`testwait::EVENT_BOUND`], and say whether it still waits for its
+        /// release.
         ///
         /// # Panics
         ///
         /// Panics when the registration does not start within the bound.
         fn still_held(&self) -> bool {
             self.started
-                .recv_timeout(HOLD_BOUND)
+                .recv_timeout(testwait::EVENT_BOUND)
                 .expect("the loop must run the registration of the watcher");
             matches!(self.ended.try_recv(), Err(TryRecvError::Empty))
         }
 
         /// Release the registration, and wait for its end, for at most
-        /// [`HOLD_BOUND`]. Gives how it ended, or `None` when it did not end.
+        /// [`testwait::EVENT_BOUND`]. Gives how it ended, or `None` when it did not end.
         fn release(self) -> Option<HoldEnd> {
             let _ = self.release.send(());
-            self.ended.recv_timeout(HOLD_BOUND).ok()
+            self.ended.recv_timeout(testwait::EVENT_BOUND).ok()
         }
     }
 
@@ -16212,7 +16212,7 @@ mod watched_tests {
     /// hang up, and for the new watcher to report a change. Generous, because a
     /// loaded machine delays both. Each wait ends as soon as its answer
     /// arrives.
-    const WATCHER_DEADLINE: Duration = Duration::from_secs(20);
+    const WATCHER_DEADLINE: Duration = testwait::EVENT_BOUND;
 
     /// How long the channel of the new watcher must stay quiet before the test
     /// writes the file that must wake it. The events of the switch itself
@@ -16293,12 +16293,11 @@ mod watched_tests {
         }
     }
 
-    /// How long a test of the real watcher waits for an event that must not
-    /// arrive. inotify reports an open some milliseconds after it occurs, so
-    /// a watcher that reacts to a read sends its event well inside this
-    /// bound.
+    /// The time in which no event must arrive after a read under the real
+    /// watcher. inotify reports an open some milliseconds after it occurs, so
+    /// a watcher that reacts to a read sends its event well inside this time.
     #[cfg(target_os = "linux")]
-    const NO_EVENT_BOUND: Duration = Duration::from_secs(1);
+    const QUIET_AFTER_READ: Duration = Duration::from_secs(1);
 
     /// A read under the real watcher wakes nothing, and a write wakes the
     /// loop. On Linux, `notify` asks inotify for each open of a file, so this
@@ -16315,7 +16314,7 @@ mod watched_tests {
         std::fs::read(dir.path().join("a.txt")).expect("read a tracked file");
         std::fs::read(dir.path().join(".git").join("HEAD")).expect("read a file under .git");
         assert!(
-            !wakes(&rx, NO_EVENT_BOUND),
+            !wakes(&rx, QUIET_AFTER_READ),
             "a read is not a change, and must send no FsChanged",
         );
 
@@ -16343,7 +16342,7 @@ mod watched_tests {
             .walk(&walk_config(), &home, WALK_LOG_LIMIT, None)
             .expect("walk the unchanged repository");
         assert!(
-            !wakes(&rx, NO_EVENT_BOUND),
+            !wakes(&rx, QUIET_AFTER_READ),
             "a walk reads the repository and changes nothing, so it must send no FsChanged",
         );
     }

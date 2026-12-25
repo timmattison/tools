@@ -992,12 +992,12 @@ mod tests {
     fn a_failed_write_to_the_program_does_not_stop_the_read_of_the_input() {
         let (session, stops, _writer_drop) =
             record_with_a_broken_writer(two_reads(), InputEnd::Hangup);
-        assert_eq!(
-            stops.recv_timeout(Duration::from_secs(60)),
-            Ok(libc::SIGHUP)
-        );
+        assert_eq!(stops.recv_timeout(testwait::EVENT_BOUND), Ok(libc::SIGHUP));
         assert_eq!(recorded_input(&session), "onetwo");
     }
+
+    /// The time in which the writer must not drop.
+    const QUIET_WITHOUT_A_DROP: Duration = Duration::from_millis(500);
 
     /// The drop of the real writer types a newline, which runs a half-typed
     /// line.
@@ -1006,7 +1006,7 @@ mod tests {
         let (_session, _stops, writer_drop) =
             record_with_a_broken_writer(two_reads(), InputEnd::Hangup);
         assert_eq!(
-            writer_drop.recv_timeout(Duration::from_millis(500)),
+            writer_drop.recv_timeout(QUIET_WITHOUT_A_DROP),
             Err(mpsc::RecvTimeoutError::Timeout)
         );
     }
@@ -1019,7 +1019,7 @@ mod tests {
             record_with_a_broken_writer(io::repeat(b'x').take(PIPED), InputEnd::Pipe);
         // The thread that reads drops the sender of `stops` when it ends.
         assert_eq!(
-            stops.recv_timeout(Duration::from_secs(60)),
+            stops.recv_timeout(testwait::EVENT_BOUND),
             Err(mpsc::RecvTimeoutError::Disconnected)
         );
         let recorded = recorded_input(&session).len();

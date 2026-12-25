@@ -1140,7 +1140,7 @@ mod tests {
 
     /// The longest that a test waits for the child. The wait ends as soon as
     /// the condition is true, so the bound only matters on a loaded machine.
-    const BOUND: Duration = Duration::from_secs(60);
+    const BOUND: Duration = testwait::EVENT_BOUND;
 
     /// The time between two checks while a test waits for an event.
     const POLL: Duration = Duration::from_millis(100);

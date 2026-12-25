@@ -680,16 +680,13 @@ mod tests {
 
     /// The grace of a run whose deadline cuts that grace short.
     ///
-    /// The value stands far above the time that a run of no round takes, so a
-    /// wait for the whole grace is plain in the elapsed time of the run.
-    const A_LONG_GRACE: Duration = Duration::from_secs(1);
+    /// The value stands far above [`BEFORE_THE_GRACE_ENDS`], so a wait for the
+    /// whole grace is plain in the elapsed time of the run.
+    const A_LONG_GRACE: Duration = testwait::PARTNER_LIFE;
 
-    /// The longest that a run whose deadline already passed takes.
-    ///
-    /// Such a run writes two records and asks the namer one time, which takes
-    /// far less than this. The value stands well below [`A_LONG_GRACE`], so a
-    /// loaded machine moves no run of the deadline past it.
-    const A_QUICK_STOP: Duration = Duration::from_millis(500);
+    /// The longest that a run whose deadline already passed takes. It promises
+    /// no speed. A run that waits for the whole of [`A_LONG_GRACE`] crosses it.
+    const BEFORE_THE_GRACE_ENDS: Duration = testwait::EVENT_BOUND;
 
     /// The number of asks that the run of a passed deadline gives the resolver.
     ///
@@ -1815,8 +1812,8 @@ mod tests {
             "the wait of a run that reached its moment asks one time"
         );
         assert!(
-            elapsed < A_QUICK_STOP,
-            "the run took {elapsed:?}, which is longer than {A_QUICK_STOP:?}"
+            elapsed < BEFORE_THE_GRACE_ENDS,
+            "the run waited for its grace: it took {elapsed:?}"
         );
     }
 

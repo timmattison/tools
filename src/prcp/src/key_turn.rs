@@ -90,7 +90,7 @@ mod tests {
     use std::thread;
 
     /// It only bounds a hang.
-    const HANG_LIMIT: Duration = Duration::from_secs(60);
+    const HANG_LIMIT: Duration = testwait::EVENT_BOUND;
 
     /// How long the listener stays in its wait after the question opens. A
     /// question that does not wait then finds the listener still there.
