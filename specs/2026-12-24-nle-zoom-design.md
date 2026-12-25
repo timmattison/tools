@@ -141,6 +141,9 @@ screen.
   the clip. With a scale of 1, the two styles are `none`.
 - `.terminal-container` gets `overflow: clip`, because a transform makes the
   scroll area of the page larger and a `clip-path` does not make it smaller.
+- While the terminal is scaled, `#terminal` gets `pointer-events: none`.
+  xterm.js finds the cell of the pointer with the cell size before the
+  transform, thus a selection or a link gets the wrong cell.
 - One layer over the screen holds one element for each zoom. The element covers
   the region, and its shadow dims the other cells.
 - The page draws the zoom in the same function as the annotations, thus a pause, a

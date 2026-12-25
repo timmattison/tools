@@ -602,9 +602,13 @@ const HTML_TEMPLATE: &str = r#"<!DOCTYPE html>
                 if (!(scale > 1)) {
                     style.transform = 'none';
                     style.clipPath = 'none';
+                    style.pointerEvents = 'auto';
                     return;
                 }
                 style.transform = `translate(${x}px, ${y}px) scale(${scale})`;
+                // xterm.js finds the cell of the pointer with the cell size before
+                // the transform, thus a scaled terminal gets no pointer.
+                style.pointerEvents = 'none';
                 // The clip is in the coordinates before the transform.
                 const [left, right] = [0, this.grid.width].map((edge) => `${(edge - x) / scale}px`);
                 const [top, bottom] = [0, this.grid.height].map((edge) => `${(edge - y) / scale}px`);

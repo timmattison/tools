@@ -216,6 +216,9 @@ the zooms. A video and `beta play` leave them out, and the report of
 - **Dim**: black at an opacity of 0.6 covers the cells outside the region.
 - **Annotations**: the highlights and the texts over the terminal move with it, and
   they are not dim. A text above or below the terminal stays at its place.
+- **Selection**: while the terminal is scaled, it gets no pointer, because
+  xterm.js then finds the wrong cell. To select text or to open a link, pause at a
+  time when the full screen shows.
 - **Two zooms at the same time**: the view goes from the region of the first zoom to
   the region of the second zoom with no jump.
 - **Outside the screen**: a row or a column outside the screen becomes the last
