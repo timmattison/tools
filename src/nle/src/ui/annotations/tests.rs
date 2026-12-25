@@ -769,3 +769,42 @@ fn the_list_shows_the_kind_and_the_place_of_each_highlight() {
         }
     }
 }
+
+#[test]
+fn a_highlight_goes_into_the_form_and_comes_back_out() {
+    let arrows = [
+        ArrowDirection::Down,
+        ArrowDirection::Left,
+        ArrowDirection::Right,
+    ]
+    .map(|direction| Highlight::Arrow {
+        row: 7,
+        column: 8,
+        direction,
+        color: RED,
+    });
+    for highlight in HIGHLIGHTS.into_iter().chain(arrows) {
+        let marker = highlight_marker(highlight);
+        let form = Form::from_marker(&marker);
+        assert_eq!(form.target, Some(marker.clone()));
+        assert_eq!(
+            form.read(),
+            Ok((marker.start, marker.duration, marker.content))
+        );
+    }
+}
+
+#[test]
+fn the_arrow_pointer_preset_adds_its_arrow() {
+    let mut panel = Panel::open();
+    panel.click(panel.preset_button(2));
+    panel.type_into(panel.field(START), "4");
+    panel.click(panel.add_button());
+    assert_eq!(panel.outcomes(), vec![Ok(())]);
+    let added = panel.annotations.borrow()[0].clone();
+    assert_eq!(
+        added.content,
+        AnnotationPreset::ArrowPointer.content(String::new())
+    );
+    assert_eq!((added.start.get(), added.duration.get()), (4.0, 3.0));
+}
