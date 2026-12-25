@@ -65,6 +65,7 @@ fn source() -> Arc<Recording> {
         events: Vec::new(),
         chapters: Vec::new(),
         annotations: Vec::new(),
+        zooms: Vec::new(),
     })
 }
 

@@ -134,6 +134,7 @@ fn skip_to_end_with_the_whole_region_puts_every_event_at_zero() {
         events: events(&[0.0, 2.0, 4.0, 8.0]),
         chapters: Vec::new(),
         annotations: Vec::new(),
+        zooms: Vec::new(),
     };
     let mut project = EditProject::from_recording(Arc::new(recording)).unwrap();
     project
@@ -516,6 +517,7 @@ fn summary_shortens_the_length_by_the_dropped_time() {
             .collect(),
         chapters: Vec::new(),
         annotations: Vec::new(),
+        zooms: Vec::new(),
     };
     let mut project = EditProject::from_recording(Arc::new(recording)).unwrap();
     project.filters.push(summary(10.0, 30.0, 2, 2));
@@ -605,6 +607,7 @@ fn project_of(items: &[(f64, &str)], duration: f64) -> EditProject {
             .collect(),
         chapters: Vec::new(),
         annotations: Vec::new(),
+        zooms: Vec::new(),
     };
     EditProject::from_recording(Arc::new(recording)).unwrap()
 }
@@ -1173,6 +1176,7 @@ fn numbered_clip(id: u64, prefix: &str, height: u16, offset: f64) -> Clip {
             .collect(),
         chapters: Vec::new(),
         annotations: Vec::new(),
+        zooms: Vec::new(),
     };
     Clip {
         id: ClipId(id),
@@ -1260,6 +1264,7 @@ fn one_track_project(clips: Vec<Clip>) -> EditProject {
         filters: Vec::new(),
         chapters: Vec::new(),
         annotations: Vec::new(),
+        zooms: Vec::new(),
         analyzers: Vec::new(),
         renderers: Vec::new(),
     }

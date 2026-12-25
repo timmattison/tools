@@ -15,6 +15,7 @@ use crate::types::{
     AppliedAnalyzer, AppliedFilter, AppliedRenderer, ChapterId, ChapterMarker, Clip, ClipId,
     EditProject, Recording, Seconds, TimelineTrack, TrackId, Transition,
 };
+use crate::zoom::{ZoomId, ZoomMarker};
 
 /// One edit of a project.
 ///
@@ -199,6 +200,22 @@ pub enum Edit {
     UpdateAnnotation {
         /// The new marker.
         annotation: AnnotationMarker,
+    },
+    /// Append a zoom marker. It is refused when its id is in use.
+    AddZoom {
+        /// The new marker.
+        zoom: ZoomMarker,
+    },
+    /// Remove a zoom marker.
+    RemoveZoom {
+        /// The marker to remove.
+        id: ZoomId,
+    },
+    /// Replace the zoom marker that has the same id. It is refused when no
+    /// marker has that id.
+    UpdateZoom {
+        /// The new marker.
+        zoom: ZoomMarker,
     },
     /// Append an analyzer. No edit of an analyzer changes the render.
     AddAnalyzer {
@@ -500,6 +517,30 @@ impl Edit {
                 *slot = annotation.clone();
                 Ok(())
             }
+            Self::AddZoom { zoom } => {
+                if project.zooms.iter().any(|known| known.id == zoom.id) {
+                    return Err(NleError::EditError(format!(
+                        "zoom {} is already in use",
+                        zoom.id.0
+                    )));
+                }
+                project.zooms.push(zoom.clone());
+                Ok(())
+            }
+            Self::RemoveZoom { id } => {
+                let position = zoom_position(project, *id)?;
+                project.zooms.remove(position);
+                Ok(())
+            }
+            Self::UpdateZoom { zoom } => {
+                let position = zoom_position(project, zoom.id)?;
+                let slot = project
+                    .zooms
+                    .get_mut(position)
+                    .ok_or_else(|| missing_zoom(zoom.id))?;
+                *slot = zoom.clone();
+                Ok(())
+            }
             Self::AddAnalyzer { analyzer } => {
                 project.analyzers.push(analyzer.clone());
                 Ok(())
@@ -733,6 +774,20 @@ fn annotation_position(project: &EditProject, id: AnnotationId) -> Result<usize,
         .iter()
         .position(|annotation| annotation.id == id)
         .ok_or_else(|| missing_annotation(id))
+}
+
+/// The edit error for a zoom marker that does not exist.
+fn missing_zoom(id: ZoomId) -> NleError {
+    NleError::EditError(format!("zoom {} does not exist", id.0))
+}
+
+/// The index of zoom `id` in the zooms of the project, or an edit error.
+fn zoom_position(project: &EditProject, id: ZoomId) -> Result<usize, NleError> {
+    project
+        .zooms
+        .iter()
+        .position(|zoom| zoom.id == id)
+        .ok_or_else(|| missing_zoom(id))
 }
 
 /// The index of clip `id` in the clips of the project, or an edit error.

@@ -407,6 +407,7 @@ fn source(title: &str, event_times: &[f64], duration: f64) -> Recording {
         events: event_times.iter().copied().map(ev).collect(),
         chapters: Vec::new(),
         annotations: Vec::new(),
+        zooms: Vec::new(),
     }
 }
 
@@ -491,6 +492,7 @@ fn two_clip_project() -> EditProject {
         filters: Vec::new(),
         chapters: Vec::new(),
         annotations: Vec::new(),
+        zooms: Vec::new(),
         analyzers: Vec::new(),
         renderers: Vec::new(),
     }
@@ -564,6 +566,7 @@ fn render_puts_a_hard_cut_at_the_start_of_each_clip_after_the_first() {
         filters: Vec::new(),
         chapters: Vec::new(),
         annotations: Vec::new(),
+        zooms: Vec::new(),
         analyzers: Vec::new(),
         renderers: Vec::new(),
     };
@@ -636,6 +639,7 @@ fn the_hard_cut_gives_the_next_clip_none_of_the_modes_of_the_earlier_clip() {
         filters: Vec::new(),
         chapters: Vec::new(),
         annotations: Vec::new(),
+        zooms: Vec::new(),
         analyzers: Vec::new(),
         renderers: Vec::new(),
     };
@@ -692,6 +696,7 @@ fn the_hard_cut_undoes_the_selection_of_g1_of_the_earlier_clip() {
         renderers: Vec::new(),
         chapters: Vec::new(),
         annotations: Vec::new(),
+        zooms: Vec::new(),
     };
 
     let rendered = FilterRegistry::new().render(&project).unwrap();
@@ -723,6 +728,7 @@ fn one_clip_per_track(clips: Vec<Clip>) -> EditProject {
         filters: Vec::new(),
         chapters: Vec::new(),
         annotations: Vec::new(),
+        zooms: Vec::new(),
         analyzers: Vec::new(),
         renderers: Vec::new(),
     }
@@ -793,6 +799,7 @@ fn three_sizes_project() -> EditProject {
         filters: Vec::new(),
         chapters: Vec::new(),
         annotations: Vec::new(),
+        zooms: Vec::new(),
         analyzers: Vec::new(),
         renderers: Vec::new(),
     }
@@ -918,6 +925,7 @@ fn render_puts_no_cut_at_a_clip_that_plays_nothing() {
         filters: Vec::new(),
         chapters: Vec::new(),
         annotations: Vec::new(),
+        zooms: Vec::new(),
         analyzers: Vec::new(),
         renderers: Vec::new(),
     };
@@ -1095,6 +1103,7 @@ fn render_of_a_clip_whose_events_overflow_the_timeline_fails() {
         filters: Vec::new(),
         chapters: Vec::new(),
         annotations: Vec::new(),
+        zooms: Vec::new(),
         analyzers: Vec::new(),
         renderers: Vec::new(),
     };
@@ -1117,6 +1126,7 @@ fn render_of_a_clip_whose_end_overflows_the_timeline_fails() {
         filters: Vec::new(),
         chapters: Vec::new(),
         annotations: Vec::new(),
+        zooms: Vec::new(),
         analyzers: Vec::new(),
         renderers: Vec::new(),
     };
@@ -1155,6 +1165,7 @@ fn chapter_project(
         filters,
         chapters: markers,
         annotations: Vec::new(),
+        zooms: Vec::new(),
         analyzers: Vec::new(),
         renderers: Vec::new(),
     }
@@ -2704,6 +2715,7 @@ fn a_clip_then_a_wider_clip_that_plays_nothing() -> EditProject {
         filters: Vec::new(),
         chapters: Vec::new(),
         annotations: Vec::new(),
+        zooms: Vec::new(),
         analyzers: Vec::new(),
         renderers: Vec::new(),
     }
@@ -2764,6 +2776,7 @@ fn render_takes_the_size_from_the_header_clip_when_no_clip_plays() {
         filters: Vec::new(),
         chapters: Vec::new(),
         annotations: Vec::new(),
+        zooms: Vec::new(),
         analyzers: Vec::new(),
         renderers: Vec::new(),
     };
@@ -3555,6 +3568,148 @@ fn a_chapter_and_an_annotation_in_one_render_each_get_their_own_moved_time() {
     assert_eq!(
         annotation_spans(&rendered),
         [("note".to_string(), 3.0, 1.0)]
+    );
+}
+
+// Tests of the zooms in the render.
+
+use crate::zoom::{Zoom, ZoomContent, ZoomId, ZoomMarker, ZoomRegion};
+
+/// What a zoom of the tests shows. The level tells the zooms apart.
+fn zoom_content(level: f64) -> ZoomContent {
+    ZoomContent {
+        level,
+        region: ZoomRegion {
+            first_row: 5,
+            last_row: 10,
+            first_column: 0,
+            last_column: 39,
+        },
+        transition_duration: Seconds::new(0.5).unwrap(),
+    }
+}
+
+fn zoom_marker(id: u64, start: f64, duration: f64, level: f64) -> ZoomMarker {
+    ZoomMarker {
+        id: ZoomId(id),
+        start: Seconds::new(start).unwrap(),
+        duration: Seconds::new(duration).unwrap(),
+        content: zoom_content(level),
+    }
+}
+
+fn rendered_zoom(start: f64, duration: f64, level: f64) -> Zoom {
+    Zoom {
+        start,
+        duration,
+        content: zoom_content(level),
+    }
+}
+
+/// The project of `one_clip_project`: events at 0 and 8, and 10 s long.
+fn zoomed_project(zooms: Vec<ZoomMarker>, filters: Vec<AppliedFilter>) -> EditProject {
+    let mut project = one_clip_project(filters);
+    project.zooms = zooms;
+    project
+}
+
+#[test]
+fn with_no_filter_the_rendered_zooms_equal_the_source_zooms() {
+    // The duration must come back from the marker, as for an annotation:
+    // 0.1 + 0.2 - 0.1 is not 0.2 in floats.
+    let mut recording = source("zoomed", &[0.0, 1.0, 2.0], 3.0);
+    recording.zooms = vec![rendered_zoom(0.1, 0.2, 2.0)];
+    let project = EditProject::from_recording(Arc::new(recording.clone())).unwrap();
+
+    let rendered = FilterRegistry::new().render(&project).unwrap();
+
+    assert_eq!(rendered, recording);
+}
+
+#[test]
+fn a_time_dilation_moves_a_zoom_and_keeps_its_region_and_its_transition() {
+    let mut registry = FilterRegistry::new();
+    registry.register_span(kind("fast"), scale_span(0.5));
+    let project = zoomed_project(vec![zoom_marker(1, 2.0, 4.0, 2.0)], vec![all("fast")]);
+
+    let rendered = registry.render(&project).unwrap();
+
+    assert_eq!(rendered.zooms, [rendered_zoom(1.0, 2.0, 2.0)]);
+}
+
+#[test]
+fn a_zoom_after_the_end_is_dropped_and_one_that_crosses_the_end_stops_at_it() {
+    let project = zoomed_project(
+        vec![
+            zoom_marker(1, 11.0, 1.0, 2.0),
+            zoom_marker(2, 8.0, 5.0, 3.0),
+            zoom_marker(3, 10.0, 1.0, 4.0),
+        ],
+        Vec::new(),
+    );
+
+    let rendered = FilterRegistry::new().render(&project).unwrap();
+
+    assert_eq!(rendered.zooms, [rendered_zoom(8.0, 2.0, 3.0)]);
+}
+
+#[test]
+fn a_zoom_inside_a_cut_is_dropped() {
+    let mut registry = FilterRegistry::new();
+    registry.register_cut(kind("cut"), |events, _, _| Ok(vec![true; events.len()]));
+    let mut project =
+        EditProject::from_recording(Arc::new(source("cut", &[0.0, 1.0, 2.0, 3.0, 8.0], 10.0)))
+            .unwrap();
+    project.filters = vec![range("cut", 1.0, 4.0)];
+    project.zooms = vec![zoom_marker(1, 1.2, 0.6, 2.0), zoom_marker(2, 6.0, 1.0, 3.0)];
+
+    let rendered = registry.render(&project).unwrap();
+
+    let levels: Vec<f64> = rendered.zooms.iter().map(|z| z.content.level).collect();
+    assert_eq!(levels, [3.0]);
+}
+
+#[test]
+fn two_zooms_with_one_start_keep_their_id_order() {
+    let project = zoomed_project(
+        vec![
+            zoom_marker(5, 1.0, 1.0, 5.0),
+            zoom_marker(2, 1.0, 1.0, 2.0),
+            zoom_marker(3, 0.5, 1.0, 3.0),
+        ],
+        Vec::new(),
+    );
+
+    let rendered = FilterRegistry::new().render(&project).unwrap();
+
+    let levels: Vec<f64> = rendered.zooms.iter().map(|z| z.content.level).collect();
+    assert_eq!(levels, [3.0, 2.0, 5.0]);
+}
+
+#[test]
+fn a_chapter_an_annotation_and_a_zoom_in_one_render_each_get_their_own_moved_time() {
+    // The render moves all of the times in one list: the chapters, then the
+    // annotations, then the zooms. Each kind must read its own part of it.
+    let mut registry = FilterRegistry::new();
+    registry.register_span(kind("fast"), scale_span(0.5));
+    let mut project = zoomed_project(
+        vec![zoom_marker(1, 1.0, 5.0, 2.0), zoom_marker(2, 7.0, 1.0, 3.0)],
+        vec![all("fast")],
+    );
+    project.chapters = vec![marker(1, 4.0, "chapter")];
+    project.annotations = vec![note(1, 6.0, 2.0, "note")];
+
+    let rendered = registry.render(&project).unwrap();
+
+    let chapter_times: Vec<f64> = rendered.chapters.iter().map(|c| c.time).collect();
+    assert_eq!(chapter_times, [2.0]);
+    assert_eq!(
+        annotation_spans(&rendered),
+        [("note".to_string(), 3.0, 1.0)]
+    );
+    assert_eq!(
+        rendered.zooms,
+        [rendered_zoom(0.5, 2.5, 2.0), rendered_zoom(3.5, 0.5, 3.0)]
     );
 }
 

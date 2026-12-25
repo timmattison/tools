@@ -431,8 +431,9 @@ body,
   clip-path: polygon(0 0, 100% 0, 50% 100%);
 }
 
-/* A pause: a line at its time. Its label is over the bars of the annotations,
-   which are 14 px high at the bottom of the view. */
+/* A pause: a line at its time. Its label is over the bars of the annotations and
+   the bars of the zooms, which are 28 px high together at the bottom of the
+   view. */
 .pause-mark {
   position: absolute;
   top: 0;
@@ -444,7 +445,7 @@ body,
 
 .pause-mark-label {
   position: absolute;
-  bottom: 16px;
+  bottom: 30px;
   left: 2px;
   padding: 0 3px;
   border-radius: 2px;
@@ -625,7 +626,8 @@ h3 {
   font-size: 12px;
 }
 
-.annotations-panel {
+.annotations-panel,
+.zooms-panel {
   margin-top: 16px;
   padding-top: 12px;
   border-top: 1px solid #313244;
@@ -740,6 +742,31 @@ h3 {
   line-height: 14px;
   color: #f9e2af;
   white-space: nowrap;
+}
+
+/* The bar of a zoom, above the bars of the annotations. It has no drag, thus the
+   pointer goes through it to the clip. Only its label takes the pointer, to show
+   its title. */
+.zoom-mark {
+  position: absolute;
+  bottom: 14px;
+  height: 14px;
+  z-index: 3;
+  border-left: 1px solid #fab387;
+  background: rgba(250, 179, 135, 0.3);
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.zoom-mark-label {
+  display: inline-block;
+  padding: 0 3px;
+  font-size: 10px;
+  line-height: 14px;
+  vertical-align: top;
+  color: #fab387;
+  white-space: nowrap;
+  pointer-events: auto;
 }
 
 .export-bar {

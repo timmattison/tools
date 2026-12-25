@@ -8,7 +8,8 @@
 //!
 //! The module [`annotation`] holds the types of an annotation. It also holds
 //! the rules that the video shares with `beta play`, which draws the
-//! annotations into the cells of a terminal.
+//! annotations into the cells of a terminal. The module [`zoom`] holds the type
+//! of a zoom, which only the web export of `beta` shows.
 //!
 //! The crate does not read a recording file, and it writes nothing to stdout. It
 //! gives each step of the export to a callback as a [`Progress`], and the caller
@@ -25,6 +26,7 @@ mod source;
 mod text;
 mod tmux;
 mod video;
+pub mod zoom;
 
 pub use canvas::{Area, Canvas, Color, TextStyle, MAX_TEXT_CHARS, MAX_TEXT_SIZE};
 pub use source::{Chapter, Event, EventType, Source};

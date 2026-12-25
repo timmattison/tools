@@ -119,3 +119,20 @@ fn the_report_says_that_a_video_does_not_show_the_highlights() {
          `beta export web` shows them."
     );
 }
+
+#[test]
+fn the_report_says_that_a_video_does_not_show_the_zooms() {
+    let mut recording = recording();
+    let zoom = json!({
+        "start": 1.0, "duration": 2.0, "level": 2.0,
+        "region": {"first_row": 0, "last_row": 0, "first_column": 0, "last_column": 1},
+        "transition_duration": 0.5,
+    });
+    recording["zooms"] = json!([zoom, zoom]);
+    let run = export(&recording, "out.mp4", &SMALL_FRAMES);
+    assert_eq!(
+        run.stdout_lines()[0],
+        "A video does not show the zooms: the 2 zoom(s) are not in the video. \
+         `beta export web` shows them."
+    );
+}

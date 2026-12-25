@@ -8,6 +8,7 @@ use crate::error::NleError;
 use crate::json_file;
 use crate::pipeline::TerminalSize;
 use crate::preview::PreviewTheme;
+use crate::zoom::{Zoom, ZoomMarker};
 
 /// A terminal recording, compatible with the beta recorder format.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -27,6 +28,9 @@ pub struct Recording {
     /// The annotations, in the order of their start. A recording from `beta record` has none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub annotations: Vec<Annotation>,
+    /// The zooms, in the order of their start. A recording from `beta record` has none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub zooms: Vec<Zoom>,
 }
 
 /// A chapter of a recording: a labeled time where a part of the recording starts.
@@ -360,6 +364,8 @@ pub struct EditProject {
     pub chapters: Vec<ChapterMarker>,
     /// The annotations, in the order that they were added.
     pub annotations: Vec<AnnotationMarker>,
+    /// The zooms, in the order that they were added.
+    pub zooms: Vec<ZoomMarker>,
     /// The analyzers, in the order that they were added.
     pub analyzers: Vec<AppliedAnalyzer>,
     /// The renderers, in the order that they draw. A later one draws over an
@@ -439,6 +445,7 @@ impl Recording {
             ],
             chapters: Vec::new(),
             annotations: Vec::new(),
+            zooms: Vec::new(),
         }
     }
 }

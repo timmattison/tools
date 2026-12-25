@@ -28,11 +28,11 @@ const ANNOTATIONS_HEADING: &str = "Annotations";
 /// The label of the row of preset buttons.
 const PRESETS_LABEL: &str = "Presets";
 /// The label of the start field.
-const START_LABEL: &str = "Start";
+pub(super) const START_LABEL: &str = "Start";
 /// The example in the start field.
-const TIME_PLACEHOLDER: &str = "1:23.5";
+pub(super) const TIME_PLACEHOLDER: &str = "1:23.5";
 /// The label of the duration field.
-const DURATION_LABEL: &str = "Duration";
+pub(super) const DURATION_LABEL: &str = "Duration";
 /// The label of the menu of the kinds.
 const KIND_LABEL: &str = "Kind";
 /// The label of the text field, and the name of a text in the menu of the kinds.
@@ -54,10 +54,10 @@ const ROW_LABEL: &str = "Row";
 const COLUMN_LABEL: &str = "Column";
 /// The labels of the fields of a region. The last row and the last column are
 /// in the region.
-const FIRST_ROW_LABEL: &str = "First row";
-const LAST_ROW_LABEL: &str = "Last row";
-const FIRST_COLUMN_LABEL: &str = "First column";
-const LAST_COLUMN_LABEL: &str = "Last column";
+pub(super) const FIRST_ROW_LABEL: &str = "First row";
+pub(super) const LAST_ROW_LABEL: &str = "Last row";
+pub(super) const FIRST_COLUMN_LABEL: &str = "First column";
+pub(super) const LAST_COLUMN_LABEL: &str = "Last column";
 /// The label of the direction menu of an arrow.
 const DIRECTION_LABEL: &str = "Direction";
 /// The label of the color field of a box and of an arrow.
@@ -85,7 +85,7 @@ const ADD_LABEL: &str = "Add Annotation";
 /// The text of the button that saves the annotation that is edited.
 const SAVE_LABEL: &str = "Save Annotation";
 /// The text of the button that ends an edit.
-const CANCEL_LABEL: &str = "Cancel";
+pub(super) const CANCEL_LABEL: &str = "Cancel";
 /// The text of a project with no annotation.
 const NO_ANNOTATIONS: &str = "No annotations yet";
 /// The name of a highlight that dims each row outside a range.
@@ -100,20 +100,18 @@ const PLACE_ABOVE: &str = "above";
 const PLACE_BELOW: &str = "below";
 /// The note on an annotation that starts at the end of the timeline or later.
 /// The render drops such an annotation.
-const AFTER_THE_END: &str = "after the end";
+pub(super) const AFTER_THE_END: &str = "after the end";
 /// The text of the button that edits an annotation.
-const EDIT_LABEL: &str = "Edit";
+pub(super) const EDIT_LABEL: &str = "Edit";
 /// The text of the button that removes an annotation.
-const REMOVE_LABEL: &str = "Remove";
-/// The notice of the export bar for a video, which draws no highlight.
-const VIDEO_NOTICE: &str = "A video does not show the highlights. Export a web page to show them.";
+pub(super) const REMOVE_LABEL: &str = "Remove";
 /// The start of the message for an annotation change that failed, in this panel
 /// and on the timeline.
 pub(super) const FAILED_PREFIX: &str = "Failed to change the annotations";
 /// The duration of a new annotation, in the text of the field.
 const DEFAULT_DURATION: &str = "3";
 /// The reason for a duration of 0.
-const DURATION_ZERO: &str = "the duration is not above 0";
+pub(super) const DURATION_ZERO: &str = "the duration is not above 0";
 
 /// What the annotation of the form shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -221,7 +219,7 @@ impl Default for Form {
 }
 
 /// Parses `text` as a number, or gives the message that names the `field`.
-fn number(field: &str, text: &str) -> Result<f64, String> {
+pub(super) fn number(field: &str, text: &str) -> Result<f64, String> {
     text.trim()
         .parse::<f64>()
         .map_err(|_| format!("the {field} \"{text}\" is not a number"))
@@ -229,7 +227,7 @@ fn number(field: &str, text: &str) -> Result<f64, String> {
 
 /// Parses `text` as a row or a column, or gives the message that names the
 /// `field`.
-fn cell(field: &str, text: &str) -> Result<u16, String> {
+pub(super) fn cell(field: &str, text: &str) -> Result<u16, String> {
     text.trim()
         .parse::<u16>()
         .map_err(|_| format!("the {field} \"{text}\" is not a whole number from 0 to 65535"))
@@ -519,6 +517,13 @@ fn direction_text(direction: ArrowDirection) -> &'static str {
     }
 }
 
+/// The text of a region that holds the rows and the columns from the first number
+/// to the last number of each pair.
+pub(super) fn region_text(rows: [u16; 2], columns: [u16; 2]) -> String {
+    let ([first_row, last_row], [first_column, last_column]) = (rows, columns);
+    format!("rows {first_row} to {last_row}, columns {first_column} to {last_column}")
+}
+
 /// The place of an annotation that shows `shape`, as the list says it.
 fn place_text(shape: &AnnotationShape) -> String {
     match *shape {
@@ -538,7 +543,7 @@ fn place_text(shape: &AnnotationShape) -> String {
                 first_column,
                 last_column,
                 ..
-            } => format!("rows {first_row} to {last_row}, columns {first_column} to {last_column}"),
+            } => region_text([first_row, last_row], [first_column, last_column]),
             Highlight::Arrow {
                 row,
                 column,
@@ -549,23 +554,6 @@ fn place_text(shape: &AnnotationShape) -> String {
                 direction_text(direction)
             ),
         },
-    }
-}
-
-/// The notice of the export bar for a video. It shows nothing for a project with
-/// no highlight.
-#[component]
-pub(super) fn VideoNotice(loaded: Signal<Option<Document>>) -> Element {
-    let has_highlight = loaded.read().as_ref().is_some_and(|open| {
-        let annotations = &open.editor.project().annotations;
-        annotations
-            .iter()
-            .any(|entry| matches!(entry.content.shape, AnnotationShape::Highlight { .. }))
-    });
-    rsx! {
-        if has_highlight {
-            span { class: "export-notice", role: "status", {VIDEO_NOTICE} }
-        }
     }
 }
 

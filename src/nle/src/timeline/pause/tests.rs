@@ -53,6 +53,7 @@ fn recording() -> Arc<Recording> {
             .collect(),
         chapters: Vec::new(),
         annotations: Vec::new(),
+        zooms: Vec::new(),
     })
 }
 

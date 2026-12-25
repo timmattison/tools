@@ -6,6 +6,7 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 use termvideo::annotation::Annotation;
+use termvideo::zoom::Zoom;
 use termvideo::{Chapter, Event};
 
 #[derive(Parser)]
@@ -118,6 +119,9 @@ pub struct Recording {
     /// The annotations, in the order of their start. `beta record` writes none; the `nle` editor writes them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub annotations: Vec<Annotation>,
+    /// The zooms, in the order of their start. `beta record` writes none; the `nle` editor writes them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub zooms: Vec<Zoom>,
 }
 
 pub fn get_timestamp() -> f64 {

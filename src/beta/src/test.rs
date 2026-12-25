@@ -31,6 +31,7 @@ mod tests {
             env: std::collections::HashMap::new(),
             chapters: Vec::new(),
             annotations: Vec::new(),
+            zooms: Vec::new(),
             events: vec![
                 Event {
                     time: 0.0,
@@ -68,6 +69,7 @@ mod tests {
             env: std::collections::HashMap::new(),
             chapters: Vec::new(),
             annotations: Vec::new(),
+            zooms: Vec::new(),
             events: vec![Event {
                 time: 0.0,
                 event_type: EventType::Output,
@@ -104,6 +106,7 @@ mod tests {
             env: std::collections::HashMap::new(),
             chapters: Vec::new(),
             annotations: Vec::new(),
+            zooms: Vec::new(),
             events: vec![],
         };
 

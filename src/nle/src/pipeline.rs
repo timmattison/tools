@@ -11,7 +11,9 @@ use crate::filters::redaction;
 use crate::splice::Spliced;
 use crate::types::{
     AppliedFilter, Chapter, EditProject, Event, FilterKind, FilterOptions, FilterRegion, Recording,
+    Seconds,
 };
+use crate::zoom::{Zoom, ZoomMarker};
 
 mod time_map;
 
@@ -631,44 +633,59 @@ fn cut_events(events: Vec<Event>, marks: &[bool], length: f64) -> Cut {
     }
 }
 
+/// The start and the end of a marker that has a `start` and a `duration`, as the
+/// filters move them.
+fn span_ends(start: Seconds, duration: Seconds) -> [f64; 2] {
+    let start = start.get();
+    [start, start + duration.get()]
+}
+
+/// The start and the duration, in the rendered recording, of a marker that has a
+/// `start` and a `duration`. `moved` holds its moved start and its moved end, and
+/// `end` is the final end of the timeline.
+///
+/// `None` drops the marker: its start is not finite or is not before `end`, or
+/// it has no time left after its end is clamped to `end`. The duration is the
+/// duration of the marker when neither time moved, compared bit for bit, so a
+/// render with no filter gives back the source exactly. Otherwise it is the end
+/// minus the start.
+fn moved_span(start: Seconds, duration: Seconds, moved: [f64; 2], end: f64) -> Option<(f64, f64)> {
+    let [moved_start, moved_end] = moved;
+    if !moved_start.is_finite() || moved_start >= end {
+        return None;
+    }
+    let stop = if moved_end.is_finite() {
+        moved_end.min(end)
+    } else {
+        end
+    };
+    if stop <= moved_start {
+        return None;
+    }
+    let unmoved =
+        [moved_start, stop].map(f64::to_bits) == span_ends(start, duration).map(f64::to_bits);
+    let length = if unmoved {
+        duration.get()
+    } else {
+        stop - moved_start
+    };
+    Some((moved_start, length))
+}
+
 /// The annotations of a render. `notes` are the markers in the order of
 /// `EditProject::annotations_in_order`, and `times` holds the moved start and
 /// the moved end of each one, two numbers for each marker. `end` is the final
-/// end of the timeline.
-///
-/// An annotation whose start is not finite or is not before `end` is dropped.
-/// The end is clamped to `end`, and an annotation with no time left after that
-/// is dropped. The duration is the duration of the marker when neither time
-/// moved, compared bit for bit, so a render with no filter gives back the
-/// source exactly. Otherwise it is the end minus the start. The result is in
-/// the order of the start, and a tie keeps the order of `notes`.
+/// end of the timeline. `moved_span` gives the rules of the times. The result is
+/// in the order of the start, and a tie keeps the order of `notes`.
 fn moved_annotations(notes: &[&AnnotationMarker], times: &[f64], end: f64) -> Vec<Annotation> {
     let mut annotations: Vec<Annotation> = notes
         .iter()
         .zip(times.as_chunks::<2>().0)
-        .filter_map(|(note, &[start, moved_end])| {
-            if !start.is_finite() || start >= end {
-                return None;
-            }
-            let stop = if moved_end.is_finite() {
-                moved_end.min(end)
-            } else {
-                end
-            };
-            if stop <= start {
-                return None;
-            }
-            let original_start = note.start.get();
-            let original_end = original_start + note.duration.get();
-            let unmoved = start.to_bits() == original_start.to_bits()
-                && stop.to_bits() == original_end.to_bits();
+        .filter_map(|(note, moved)| {
+            let (start, duration) = moved_span(note.start, note.duration, *moved, end)?;
             Some(Annotation {
                 start,
-                duration: if unmoved {
-                    note.duration.get()
-                } else {
-                    stop - start
-                },
+                duration,
                 content: note.content.clone(),
             })
         })
@@ -676,6 +693,26 @@ fn moved_annotations(notes: &[&AnnotationMarker], times: &[f64], end: f64) -> Ve
     // A stable sort: two annotations at one start keep their order.
     annotations.sort_by(|a, b| a.start.total_cmp(&b.start));
     annotations
+}
+
+/// The zooms of a render, by the rules of `moved_annotations`. `markers` are in
+/// the order of `EditProject::zooms_in_order`.
+fn moved_zooms(markers: &[&ZoomMarker], times: &[f64], end: f64) -> Vec<Zoom> {
+    let mut zooms: Vec<Zoom> = markers
+        .iter()
+        .zip(times.as_chunks::<2>().0)
+        .filter_map(|(marker, moved)| {
+            let (start, duration) = moved_span(marker.start, marker.duration, *moved, end)?;
+            Some(Zoom {
+                start,
+                duration,
+                content: marker.content.clone(),
+            })
+        })
+        .collect();
+    // A stable sort: two zooms at one start keep their order.
+    zooms.sort_by(|a, b| a.start.total_cmp(&b.start));
+    zooms
 }
 
 /// What one event step or cut step did to the times of its region, as
@@ -1384,8 +1421,8 @@ impl FilterRegistry {
     /// filter, and the stage that the filter gets (see `Rendered::stages`).
     /// The filter that `fit` answers runs in place of the filter. Thus a later
     /// stage holds the effect of each answer. The answer of this function is
-    /// the filters that `fit` answered. The chapters and the annotations of
-    /// the project have no effect.
+    /// the filters that `fit` answered. The chapters, the annotations, and the
+    /// zooms of the project have no effect.
     ///
     /// # Errors
     /// Returns `NleError::InvalidProject` when the project breaks a rule of
@@ -1459,16 +1496,21 @@ impl FilterRegistry {
     ///    the start and the end did not move, else the end minus the start.
     ///    The others are in the order of their start, and two at one start
     ///    keep the order of `EditProject::annotations_in_order`.
-    /// 9. `render_with_marks` also gives the time map: from a time of the
-    ///    project timeline to the time of the recording, and back. Each
-    ///    filter step that changes time adds its part, in the order of the
-    ///    filters, and an in-place filter and a screen filter add nothing.
-    ///    `Rendered::stages` gives the same map, and the end of the timeline, for
-    ///    the timeline that each filter gets.
+    /// 9. The zooms are the zooms of the project. Their times obey the rules of
+    ///    the annotations, with the order of `EditProject::zooms_in_order` for
+    ///    two at one start. The level, the region, and the transition duration
+    ///    do not change. Thus a region names cells of the rendered recording.
+    /// 10. `render_with_marks` also gives the time map: from a time of the
+    ///     project timeline to the time of the recording, and back. Each
+    ///     filter step that changes time adds its part, in the order of the
+    ///     filters, and an in-place filter and a screen filter add nothing.
+    ///     `Rendered::stages` gives the same map, and the end of the timeline, for
+    ///     the timeline that each filter gets.
     ///
     /// A project from `EditProject::from_recording` with no filter renders a
-    /// recording equal to its source, when the chapters and the annotations of
-    /// the source are in time order and none is after its duration.
+    /// recording equal to its source, when the chapters, the annotations, and the
+    /// zooms of the source are in time order, no chapter is after its duration, and
+    /// each annotation and each zoom starts before it and ends at or before it.
     ///
     /// # Errors
     /// Returns `NleError::InvalidProject` when the project breaks a rule of
@@ -1490,12 +1532,21 @@ impl FilterRegistry {
         let markers = project.chapters_in_order();
         let mut chapter_times: Vec<f64> = markers.iter().map(|marker| marker.time.get()).collect();
         let notes = project.annotations_in_order();
+        let zoom_markers = project.zooms_in_order();
         // Each annotation adds its start and its end, after the chapter times.
+        // Then each zoom adds its start and its end.
         let chapter_count = chapter_times.len();
-        chapter_times.extend(notes.iter().flat_map(|note| {
-            let start = note.start.get();
-            [start, start + note.duration.get()]
-        }));
+        chapter_times.extend(
+            notes
+                .iter()
+                .flat_map(|note| span_ends(note.start, note.duration)),
+        );
+        let note_time_count = chapter_times.len() - chapter_count;
+        chapter_times.extend(
+            zoom_markers
+                .iter()
+                .flat_map(|zoom| span_ends(zoom.start, zoom.duration)),
+        );
         let (timeline, stages) = self.run_with_end(
             spliced.events,
             &project.filters,
@@ -1505,7 +1556,8 @@ impl FilterRegistry {
         )?;
         let size = timeline.size.unwrap_or(spliced.size);
         let end = timeline.end;
-        let (chapter_times, note_times) = timeline.chapters.split_at(chapter_count);
+        let (chapter_times, span_times) = timeline.chapters.split_at(chapter_count);
+        let (note_times, zoom_times) = span_times.split_at(note_time_count);
         let mut chapters: Vec<Chapter> = markers
             .iter()
             .zip(chapter_times)
@@ -1518,6 +1570,7 @@ impl FilterRegistry {
         // A stable sort: two chapters at one time keep their order.
         chapters.sort_by(|a, b| a.time.total_cmp(&b.time));
         let annotations = moved_annotations(&notes, note_times, end);
+        let zooms = moved_zooms(&zoom_markers, zoom_times, end);
         let mut redactions = timeline.redactions;
         redactions.sort_by(f64::total_cmp);
 
@@ -1534,6 +1587,7 @@ impl FilterRegistry {
                 events: timeline.events,
                 chapters,
                 annotations,
+                zooms,
             },
             marks: timeline.marks,
             time_map: TimeMap::clone(&timeline.time_map),

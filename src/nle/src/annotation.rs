@@ -187,23 +187,29 @@ pub enum Highlight {
     },
 }
 
+/// Check that a region does not end before it starts. `what` is `row` or
+/// `column`, and the region holds the rows or the columns from `first` to `last`.
+///
+/// # Errors
+/// Returns a message that names the two numbers when `first` is after `last`.
+pub(crate) fn check_order(what: &str, first: u16, last: u16) -> Result<(), String> {
+    if first > last {
+        return Err(format!(
+            "the first {what} {first} is after the last {what} {last}"
+        ));
+    }
+    Ok(())
+}
+
 impl Highlight {
     /// Check that the region does not end before it starts: its rows first,
     /// then its columns.
     fn check(&self) -> Result<(), String> {
-        let ordered = |what: &str, first: u16, last: u16| {
-            if first > last {
-                return Err(format!(
-                    "the first {what} {first} is after the last {what} {last}"
-                ));
-            }
-            Ok(())
-        };
         match *self {
             Self::Rows {
                 first_row,
                 last_row,
-            } => ordered("row", first_row, last_row),
+            } => check_order("row", first_row, last_row),
             Self::Box {
                 first_row,
                 last_row,
@@ -211,8 +217,8 @@ impl Highlight {
                 last_column,
                 ..
             } => {
-                ordered("row", first_row, last_row)?;
-                ordered("column", first_column, last_column)
+                check_order("row", first_row, last_row)?;
+                check_order("column", first_column, last_column)
             }
             Self::Arrow { .. } => Ok(()),
         }

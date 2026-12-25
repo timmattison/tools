@@ -91,6 +91,7 @@ fn project(events: Vec<Event>, duration: f64, filters: Vec<AppliedFilter>) -> Ed
         events,
         chapters: Vec::new(),
         annotations: Vec::new(),
+        zooms: Vec::new(),
     };
     let mut project = EditProject::from_recording(Arc::new(source)).unwrap();
     project.filters = filters;

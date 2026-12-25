@@ -21,6 +21,7 @@ mod splice;
 pub mod timeline;
 pub mod types;
 mod ui;
+pub mod zoom;
 
 use buildinfo::version_string;
 

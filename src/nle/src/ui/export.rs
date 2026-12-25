@@ -10,15 +10,16 @@ use std::path::{Path, PathBuf};
 
 use dioxus::prelude::*;
 
-use super::annotations::VideoNotice;
 use super::history::keep_keys_in_field;
 use super::renderers::ExportNotice;
 use super::{Document, Services};
+use crate::annotation::AnnotationShape;
 use crate::error::NleError;
 use crate::export::{
     output_path_text, ExportProgress, ExportRequest, ExportTarget, Resolution, Theme,
 };
 use crate::format::file_name;
+use crate::types::EditProject;
 
 /// The stem of a file name that has no stem left after the endings go.
 const DEFAULT_STEM: &str = "recording";
@@ -422,7 +423,8 @@ pub(super) fn ExportBar(
                     "{COMPRESS_LABEL}"
                 }
             }
-            // Only a video has frames for the renderers of the project, and it draws no highlight.
+            // Only a video has frames for the renderers of the project, and it draws no
+            // highlight and no zoom.
             if is_video {
                 VideoNotice { loaded }
             } else {
@@ -533,6 +535,39 @@ async fn export_once(
         }
         Err(error) => Err(error.to_string()),
     })
+}
+
+/// The text of the notice of the export bar for a video, or `None` for a project
+/// whose video shows each part of it. A video draws no highlight and no zoom.
+fn video_notice(project: &EditProject) -> Option<String> {
+    let has_highlight = project
+        .annotations
+        .iter()
+        .any(|entry| matches!(entry.content.shape, AnnotationShape::Highlight { .. }));
+    let missing = match (has_highlight, !project.zooms.is_empty()) {
+        (true, true) => "the highlights and the zooms",
+        (true, false) => "the highlights",
+        (false, true) => "the zooms",
+        (false, false) => return None,
+    };
+    Some(format!(
+        "A video does not show {missing}. Export a web page to show them."
+    ))
+}
+
+/// The notice of the export bar for a video. It shows nothing when
+/// `video_notice` gives no text.
+#[component]
+fn VideoNotice(loaded: Signal<Option<Document>>) -> Element {
+    let notice = loaded
+        .read()
+        .as_ref()
+        .and_then(|open| video_notice(open.editor.project()));
+    rsx! {
+        if let Some(text) = notice {
+            span { class: "export-notice", role: "status", "{text}" }
+        }
+    }
 }
 
 #[cfg(test)]

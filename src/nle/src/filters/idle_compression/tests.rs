@@ -201,6 +201,7 @@ fn project_on(
         events,
         chapters: Vec::new(),
         annotations: Vec::new(),
+        zooms: Vec::new(),
     };
     let mut project = EditProject::from_recording(Arc::new(recording)).unwrap();
     project.filters = filters;
