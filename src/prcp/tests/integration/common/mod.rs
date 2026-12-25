@@ -1,4 +1,4 @@
-//! The code that the test targets of `prcp` share.
+//! The code that the test modules of `prcp` share.
 
 use std::io;
 use std::os::unix::process::CommandExt;

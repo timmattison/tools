@@ -8,20 +8,6 @@
 //! one planned file. While `prcp` waits for the answer, the test changes the
 //! tree, as a person or a program beside `prcp` does. Then it answers yes.
 
-// Mirrors the crate-root attributes in src/main.rs; see "Lint Configuration" in CLAUDE.md.
-#![warn(clippy::panic)]
-#![deny(clippy::unimplemented)]
-#![warn(clippy::cast_possible_truncation)]
-#![warn(clippy::cast_sign_loss)]
-#![warn(clippy::cast_precision_loss)]
-#![deny(clippy::print_stdout)]
-#![deny(clippy::print_stderr)]
-#![allow(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    reason = "each unwrap and expect here acts on the temporary directory the test just made, or on the spawn of the freshly built binary. A failure of either is a broken harness, not the behavior under test"
-)]
-
 use std::ffi::OsString;
 use std::fs;
 use std::io::{Read, Write};

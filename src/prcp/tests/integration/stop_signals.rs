@@ -9,21 +9,8 @@
 //! the final check finds the file that it expects.
 
 #![cfg(unix)]
-// Mirrors the crate-root attributes in src/main.rs; see "Lint Configuration" in CLAUDE.md.
-#![warn(clippy::panic)]
-#![deny(clippy::unimplemented)]
-#![warn(clippy::cast_possible_truncation)]
-#![warn(clippy::cast_sign_loss)]
-#![warn(clippy::cast_precision_loss)]
-#![deny(clippy::print_stdout)]
-#![deny(clippy::print_stderr)]
-#![allow(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    reason = "each unwrap and expect here acts on the temporary directory, the pipe, or the terminal that the test just made, or on the spawn of the freshly built binary. A failure of one is a broken harness, not the behavior under test"
-)]
 
-mod common;
+use crate::common;
 
 use std::ffi::{c_int, CString};
 use std::fs::{self, File, OpenOptions, Permissions};
@@ -111,6 +98,9 @@ const IN_THE_BACKGROUND: &str = r#"set -m; "$0" "$@" < "$ANSWERS" & wait "$!""#;
 /// The variable that makes [`leader`] do its work. It holds the arguments of
 /// `prcp`, one on each line.
 const LEADER_ARGUMENTS: &str = "PRCP_TEST_LEADER_ARGUMENTS";
+
+/// The name of the test [`leader`], with its module.
+const LEADER_TEST: &str = "stop_signals::leader";
 
 /// The variable that names the file where [`leader`] writes the process number
 /// of `prcp`.
@@ -631,7 +621,7 @@ impl HeldCopy {
                 leader
                     .env(LEADER_ARGUMENTS, arguments.join("\n"))
                     .env(LEADER_PID_FILE, &pid_file)
-                    .args(["--exact", "leader", "--test-threads=1", "--nocapture"]);
+                    .args(["--exact", LEADER_TEST, "--test-threads=1", "--nocapture"]);
                 leader
             }
             Streams::Pipes | Streams::Terminal => {

@@ -102,7 +102,6 @@ pub const ALLOWED_SPLIT_TESTS: &[AllowedPackage] = &[
     AllowedPackage::issue_971("nodenuke"),
     AllowedPackage::issue_971("op-cache"),
     AllowedPackage::issue_971("popstop"),
-    AllowedPackage::issue_971("prcp"),
     AllowedPackage::issue_971("prgz"),
     AllowedPackage::issue_971("sirn"),
     AllowedPackage::issue_971("symfix"),
