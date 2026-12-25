@@ -170,7 +170,9 @@ or after a hyphen in a word. `beta play` shows annotations too, by the rules of
 
 The HTML player keeps its time running after the last event until the last
 annotation ends. The page of a recording with no annotation holds no annotation
-code.
+code. The page of a recording with annotations keeps the terminal at the columns
+and the rows of the recording. If the recording is wider than the page, the
+terminal gets a smaller font.
 
 ### Highlights in the HTML player
 

@@ -117,8 +117,10 @@ const HTML_TEMPLATE: &str = r#"<!DOCTYPE html>
             font-family: inherit;
         }
         {%- if annotations %}
+        /* The box of the terminal gets the height of the recording. */
         #terminal {
             position: relative;
+            height: auto;
         }
         .annotation-band {
             display: grid;
@@ -232,6 +234,8 @@ const HTML_TEMPLATE: &str = r#"<!DOCTYPE html>
             return Math.min(high, Math.max(low, value));
         }
 
+        // The step of the font size of a recording that is wider than the page.
+        const FONT_STEP = 0.5;
         // The color over each row outside a row range.
         const DIM_COLOR = 'rgba(0, 0, 0, 0.6)';
         // The width of the border of a box, in pixels.
@@ -313,6 +317,8 @@ const HTML_TEMPLATE: &str = r#"<!DOCTYPE html>
             constructor(terminal, annotations, duration) {
                 this.terminal = terminal;
                 this.items = [];
+                // The overlay and the bands. Each one is as wide as the screen.
+                this.areas = [];
                 this.end = 0;
                 const host = document.getElementById('terminal');
                 let bandAbove = null;
@@ -336,7 +342,6 @@ const HTML_TEMPLATE: &str = r#"<!DOCTYPE html>
                         element.textContent = annotation.text;
                         element.style.backgroundColor = style.background;
                         element.style.color = style.foreground;
-                        element.style.fontSize = `${terminal.options.fontSize * clampNumber(style.font_scale, 0.25, 4, 1)}px`;
                         element.style.borderRadius = `${clampNumber(style.corner_radius, 0, 2, 0)}em`;
                     }
                     let isOverlay = false;
@@ -344,6 +349,7 @@ const HTML_TEMPLATE: &str = r#"<!DOCTYPE html>
                         if (!bandAbove) {
                             bandAbove = document.createElement('div');
                             bandAbove.className = 'annotation-band';
+                            this.areas.push(bandAbove);
                             host.parentNode.insertBefore(bandAbove, host);
                         }
                         bandAbove.appendChild(element);
@@ -351,6 +357,7 @@ const HTML_TEMPLATE: &str = r#"<!DOCTYPE html>
                         if (!bandBelow) {
                             bandBelow = document.createElement('div');
                             bandBelow.className = 'annotation-band';
+                            this.areas.push(bandBelow);
                             host.parentNode.insertBefore(bandBelow, host.nextSibling);
                         }
                         bandBelow.appendChild(element);
@@ -358,6 +365,7 @@ const HTML_TEMPLATE: &str = r#"<!DOCTYPE html>
                         if (!overlay) {
                             overlay = document.createElement('div');
                             overlay.className = 'annotation-overlay';
+                            this.areas.push(overlay);
                             host.appendChild(overlay);
                         }
                         overlay.appendChild(element);
@@ -369,17 +377,25 @@ const HTML_TEMPLATE: &str = r#"<!DOCTYPE html>
                 this.layout();
             }
 
-            // Put each overlay text at its row and column of the screen, and each
-            // highlight over its region.
+            // Give the overlay and each band the width of the screen, and each text
+            // the font size of the terminal. Then put each overlay text at its row
+            // and column of the screen, and each highlight over its region.
             layout() {
                 const terminal = this.terminal;
                 const screen = terminal.element ? terminal.element.querySelector('.xterm-screen') : null;
                 const cellWidth = screen && terminal.cols > 0 ? screen.offsetWidth / terminal.cols : 0;
                 const cellHeight = screen && terminal.rows > 0 ? screen.offsetHeight / terminal.rows : 0;
                 const grid = { rows: terminal.rows, columns: terminal.cols, cellWidth, cellHeight };
+                for (const area of this.areas) {
+                    area.style.width = `${screen ? screen.offsetWidth : 0}px`;
+                }
                 for (const item of this.items) {
-                    if (!item.isOverlay) continue;
                     const highlight = item.annotation.highlight;
+                    if (!highlight) {
+                        const style = item.annotation.style || {};
+                        item.element.style.fontSize = `${terminal.options.fontSize * clampNumber(style.font_scale, 0.25, 4, 1)}px`;
+                    }
+                    if (!item.isOverlay) continue;
                     if (highlight) {
                         Object.assign(item.element.style, highlightStyle(highlight, grid));
                         continue;
@@ -451,7 +467,12 @@ const HTML_TEMPLATE: &str = r#"<!DOCTYPE html>
                 
                 // Open terminal in the DOM
                 this.terminal.open(document.getElementById('terminal'));
+                {%- if annotations %}
+                this.fontSize = this.terminal.options.fontSize;
+                this.fitFont();
+                {%- else %}
                 this.fitAddon.fit();
+                {%- endif %}
                 
                 // Get DOM elements
                 this.playPauseBtn = document.getElementById('play-pause');
@@ -466,6 +487,26 @@ const HTML_TEMPLATE: &str = r#"<!DOCTYPE html>
                 this.bindEvents();
                 this.updateDisplay();
             }
+
+            {%- if annotations %}
+            // An annotation names the cells of the recording. Thus the terminal keeps
+            // the size of the recording, and a recording that is wider than the page
+            // gets a smaller font.
+            fitFont() {
+                const { terminal, fitAddon } = this;
+                terminal.options.fontSize = this.fontSize;
+                for (;;) {
+                    // The columns that fit into the page at the current font size.
+                    const fitting = fitAddon.proposeDimensions();
+                    const size = terminal.options.fontSize;
+                    if (!(fitting && fitting.cols < terminal.cols) || size <= FONT_STEP) return;
+                    // The width of a cell does not change exactly as the font size
+                    // does, thus take the estimate and measure again.
+                    const estimate = Math.ceil(size * fitting.cols / terminal.cols / FONT_STEP) * FONT_STEP;
+                    terminal.options.fontSize = Math.max(FONT_STEP, Math.min(size - FONT_STEP, estimate));
+                }
+            }
+            {%- endif %}
 
             renderChapterMarkers() {
                 const chapters = Array.isArray(this.recording.chapters) ? this.recording.chapters : [];
@@ -517,9 +558,11 @@ const HTML_TEMPLATE: &str = r#"<!DOCTYPE html>
                 
                 // Handle window resize
                 window.addEventListener('resize', () => {
-                    this.fitAddon.fit();
                     {%- if annotations %}
+                    this.fitFont();
                     this.annotationLayer.layout();
+                    {%- else %}
+                    this.fitAddon.fit();
                     {%- endif %}
                 });
             }
