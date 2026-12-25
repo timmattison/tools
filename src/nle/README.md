@@ -1317,14 +1317,14 @@ installed plugins.
   loaded, the installed plugin stays in use.
 - **Two development folders with the same plugin name do not load.** The error
   names both folders.
-- You can delete the folder and make it again, for example with a clean build. You
-  can also point a link on the way to the folder at a new target. The folder can
-  also be absent when the editor starts. The plugin loads when its files are there.
+- You can delete the folder and make it again, for example with a clean build. A
+  build can also swap the folder, or a directory above it. You can also point a
+  link on the way to the folder at a new target. The folder can also be absent
+  when the editor starts. The plugin loads when its files are there.
 - **Apply Limits** loads each development plugin again with the new limits. It
   does not keep an old version, because that version has the old limits.
 - If the editor cannot watch a folder, the **Plugins** section shows the reason
-  and the next step. If only a directory above the folder has no watch, the
-  changes in the folder still load.
+  and the next step.
 
 [The author guide](../nle-plugins/PLUGINS.md) tells how to build, test, and
 install a plugin. The design is in

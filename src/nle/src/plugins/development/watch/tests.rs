@@ -193,7 +193,7 @@ async fn the_watch_tells_of_a_new_directory_at_each_level_above_the_folder() {
     }
 }
 
-/// The walk along the links has an end.
+/// A link to itself is no folder, and the start of the watch ends.
 #[cfg(unix)]
 #[tokio::test]
 async fn a_link_to_itself_does_not_stop_the_start_of_the_watch() {
@@ -246,57 +246,68 @@ impl<F: FnMut(&Path) -> notify::Result<()>> Watcher for AtEachWatch<F> {
     }
 }
 
-/// The watch of the nearest directory above the folder does not tell of a directory
-/// that came before it, and that directory has no watch.
+/// A build can change the folder during the start of its watch.
 #[test]
-fn a_parent_that_comes_during_the_start_gives_a_notice() {
+fn a_change_of_the_folder_during_the_start_is_not_lost() {
     let root = tempfile::tempdir().expect("a temporary folder");
-    let plugin = root.path().join("target/release/plugin");
+    let plugin = root.path().join("plugin");
+    fs::create_dir(&plugin).expect("the folder");
     let (changes, seen) = tokio::sync::watch::channel(());
+
     let mut quiet = AtEachWatch(|_: &Path| Ok(()));
-    watch_folder(&mut quiet, &plugin, &changes).expect("a watch");
+    let (recorded, watched) = watch_folder(&mut quiet, &plugin, &changes);
+    watched.expect("a watch");
+    assert_eq!(recorded, place(&plugin));
     assert!(!seen.has_changed().expect("a sender"), "nothing changed");
 
-    let mut build = AtEachWatch(|_: &Path| {
-        fs::create_dir_all(root.path().join("target")).expect("the parent");
+    let mut swap = AtEachWatch(|_: &Path| {
+        fs::rename(&plugin, root.path().join("old")).expect("no old folder");
+        fs::create_dir(&plugin).expect("the new folder");
         Ok(())
     });
-    watch_folder(&mut build, &plugin, &changes).expect("a watch");
-    assert!(seen.has_changed().expect("a sender"), "a new parent");
+    let (recorded, watched) = watch_folder(&mut swap, &plugin, &changes);
+    watched.expect("a watch");
+    assert_ne!(recorded, place(&plugin), "the place before the swap");
+
+    let mut delete = AtEachWatch(|_: &Path| {
+        fs::remove_dir(&plugin).expect("no folder");
+        Err(notify::Error::path_not_found())
+    });
+    let (_, watched) = watch_folder(&mut delete, &plugin, &changes);
+    watched.expect("an absent folder is no problem");
+    assert!(seen.has_changed().expect("a sender"), "a deleted folder");
 }
 
-/// inotify needs the right to read a directory, thus a directory above the folder
-/// can refuse its watch.
+/// A watch above the folder gets events of files that are not in the folder. On
+/// macOS, it gets each event below that directory.
 #[test]
-fn a_directory_above_with_no_watch_does_not_stop_the_watch_of_the_folder() {
+fn the_start_watches_only_the_folder() {
     let root = tempfile::tempdir().expect("a temporary folder");
-    let parent = root.path().canonicalize().expect("a real path");
-    let plugin = parent.join("plugin");
+    let plugin = root.path().join("plugin");
     fs::create_dir(&plugin).expect("the folder");
     let (changes, _seen) = tokio::sync::watch::channel(());
     let mut watched = Vec::new();
-    let mut refused = AtEachWatch(|path: &Path| {
+    let mut record = AtEachWatch(|path: &Path| {
         watched.push(path.to_path_buf());
-        if path == parent {
-            let denied = io::Error::from(io::ErrorKind::PermissionDenied);
-            return Err(notify::Error::io(denied));
-        }
         Ok(())
     });
-    let problems = watch_folder(&mut refused, &plugin, &changes).expect("a watch");
-    assert!(watched.contains(&plugin), "{watched:?}");
-    let [problem] = problems.as_slice() else {
-        panic!("not one problem: {problems:?}");
-    };
-    for part in [
-        format!("cannot watch the directory {} (", parent.display()),
-        format!(
-            "when a build replaces the development folder {} ",
-            plugin.display()
-        ),
-        "start the editor again".to_owned(),
-    ] {
-        assert!(problem.contains(&part), "no {part} in {problem}");
+    watch_folder(&mut record, &plugin, &changes)
+        .1
+        .expect("a watch");
+    assert_eq!(watched, [plugin]);
+}
+
+/// Gives the directory the mode 0700 again, also after a panic. The drop of the
+/// temporary folder needs the right to read the directory.
+#[cfg(target_os = "linux")]
+struct Readable<'a>(&'a Path);
+
+#[cfg(target_os = "linux")]
+impl Drop for Readable<'_> {
+    fn drop(&mut self) {
+        use std::os::unix::fs::PermissionsExt;
+
+        fs::set_permissions(self.0, fs::Permissions::from_mode(0o700)).expect("the rights");
     }
 }
 
@@ -311,20 +322,18 @@ async fn a_parent_that_the_user_cannot_read_does_not_stop_the_hot_reload() {
     let root = tempfile::tempdir().expect("a temporary folder");
     let parent = root.path().join("parent");
     let plugin = parent.join("plugin");
-    fs::create_dir_all(&plugin).expect("the folders");
-    let set_mode = |mode| {
-        fs::set_permissions(&parent, fs::Permissions::from_mode(mode)).expect("the rights");
-    };
-    set_mode(0o311);
+    fs::create_dir(&parent).expect("the parent");
+    fs::set_permissions(&parent, fs::Permissions::from_mode(0o311)).expect("the rights");
+    let _readable = Readable(&parent);
     if fs::read_dir(&parent).is_ok() {
         // The user root reads each directory, thus this problem cannot occur.
         return;
     }
     let mut watch = FolderWatch::new(vec![plugin.clone()]);
-    let problems = watch.start().await;
-    // The drop of the temporary folder needs the right to read the parent.
-    set_mode(0o700);
-    assert_eq!(problems.len(), 1, "{problems:?}");
+    start(&mut watch).await;
+    fs::create_dir(&plugin).expect("the folder");
+    assert_change(&mut watch, "the new folder").await;
+    start(&mut watch).await;
     write(&plugin.join("plugin.wasm"));
     assert_change(&mut watch, "a file of the folder").await;
 }

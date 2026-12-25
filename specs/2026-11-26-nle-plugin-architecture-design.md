@@ -1107,10 +1107,11 @@ the reason for the development folder.
 
 The rules of a reload:
 
-- **The files decide, not the notice of the system.** `notify` only starts a
-  look at the folder. The editor loads the plugin again only when the manifest or
-  the SHA-256 of the component changed. Thus a touch, a read, or a change of a
-  different file in the folder gives no reload and no new render. There is one
+- **The files decide, not the notice of the system.** A notice of `notify`, or a
+  new directory at `<dir>`, only starts a look at the folder. The editor loads the
+  plugin again only when the manifest or the SHA-256 of the component changed.
+  Thus a touch, a read, or a change of a different file in the folder gives no
+  reload and no new render. There is one
   exception. A load can fail for a cause that is not in the files, for example the
   time limit of a call on a busy machine. The next notice starts such a load
   again. The editor loads the same bytes that gave the SHA-256.
@@ -1119,10 +1120,12 @@ The rules of a reload:
   many steps, and a load in the middle of them fails.
 - **The watch starts before the look at the files**, at the start and after each
   reload. Thus no change between the two gets lost.
-- **The folder can go away and come back.** The editor also watches the nearest
-  directory above the real path of `<dir>` that exists, and each directory that
-  holds a link on the way to it. Thus a clean build, or a link with a new target,
-  does not stop the hot reload, and `<dir>` can be absent when the editor starts.
+- **The folder can go away and come back.** The editor also compares, each
+  500 ms, the directory at `<dir>` with the one at the start of the watch. Thus a
+  clean build does not stop the hot reload. A build that swaps `<dir>` or a
+  directory at any level above it, or a link with a new target, also does not
+  stop it. `<dir>` can be absent when the editor starts. There is no watch above
+  `<dir>`, because on macOS such a watch gets each event below that directory.
 - **A reload touches only the plugins whose files changed.** Each other plugin
   keeps its instance and its log.
 - **Among the development folders, the names of the present manifests count.** If
@@ -1133,9 +1136,7 @@ The rules of a reload:
   URL keeps the old versions, because the limits stay.
 - **A reload and a load of all plugins do not run at the same time.**
 - **A folder that the editor cannot watch shows in the Plugins section**, with the
-  cause and the next step. The plugin of the folder still loads one time. If only
-  a directory above `<dir>` has no watch, the editor still loads each change in
-  `<dir>`, and the section names that directory.
+  cause and the next step. The plugin of the folder still loads one time.
 
 The editor does not watch the plugins directory. Only the install flow of the
 editor writes there, and that flow loads the plugin that it installs.

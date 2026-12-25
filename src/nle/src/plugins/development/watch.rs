@@ -1,7 +1,8 @@
 //! The watch of the development folders.
 //!
-//! [`FolderWatch::changed`] only tells that something in a folder changed. The
-//! compare of the files in [`super::reload`] decides if the plugin changed.
+//! [`FolderWatch::changed`] only tells that something in a folder changed, or
+//! that a different directory is at its path. The compare of the files in
+//! [`super::reload`] decides if the plugin changed.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -26,9 +27,9 @@ const QUIET: Duration = Duration::from_millis(200);
 /// one with the log of a program, does not stop the hot reload.
 const LONGEST_SERIES: Duration = Duration::from_secs(2);
 
-/// The most links that the walk to a folder follows. It is the limit of Linux,
-/// thus a link to itself does not stop the start of the watch.
-const MOST_LINKS: usize = 40;
+/// The time between two looks at the directory that is at the path of each
+/// folder. A swap of a directory above a folder gives the watch no event.
+const POLL_INTERVAL: Duration = Duration::from_millis(500);
 
 /// A watch of the development folders. It ends when the value goes away.
 pub struct FolderWatch {
@@ -39,6 +40,8 @@ pub struct FolderWatch {
     /// One watcher for each folder, because one watcher mixes up the modes of a
     /// folder that is inside another one.
     watchers: Vec<RecommendedWatcher>,
+    /// The place of each folder at the last start.
+    places: Vec<Option<Place>>,
 }
 
 impl FolderWatch {
@@ -51,6 +54,7 @@ impl FolderWatch {
             changes,
             seen,
             watchers: Vec::new(),
+            places: Vec::new(),
         }
     }
 
@@ -58,29 +62,30 @@ impl FolderWatch {
     /// that a build deleted and made again has a watch. Look at the files after
     /// each start, because a change before it gives no notice.
     ///
-    /// The answer has one text for each folder that has no watch, and one for
-    /// each directory above a folder that has no watch. Each text gives the fact,
-    /// and then the next step.
+    /// The answer has one text for each folder that has no watch. Each text
+    /// gives the fact, and then the next step.
     pub async fn start(&mut self) -> Vec<String> {
         self.watchers.clear();
+        self.places.clear();
         let folders = self.folders.clone();
         let changes = self.changes.clone();
         // The start walks through the folders, thus a large folder takes time.
         let started = run_blocking(move || {
             Ok(folders
                 .iter()
-                .map(|folder| watcher(folder, &changes).map_err(|error| problem(folder, &error)))
+                .map(|folder| {
+                    let (place, watched) = watcher(folder, &changes);
+                    (place, watched.map_err(|error| problem(folder, &error)))
+                })
                 .collect::<Vec<_>>())
         });
         let mut problems = Vec::new();
         match started.await {
             Ok(started) => {
-                for outcome in started {
-                    match outcome {
-                        Ok((watcher, above)) => {
-                            self.watchers.push(watcher);
-                            problems.extend(above);
-                        }
+                for (place, watched) in started {
+                    self.places.push(place);
+                    match watched {
+                        Ok(watcher) => self.watchers.push(watcher),
                         Err(problem) => problems.push(problem),
                     }
                 }
@@ -93,9 +98,68 @@ impl FolderWatch {
     /// Waits for the next change, and then for the end of its series.
     pub async fn changed(&mut self) {
         // The sender lives in `self`, thus the wait has no error.
-        self.seen.changed().await.ok();
+        while timeout(POLL_INTERVAL, self.seen.changed()).await.is_err() {
+            if self.has_new_place().await {
+                break;
+            }
+        }
         settle(&mut self.seen).await;
     }
+
+    /// Whether the place of a folder is not the place at the last start.
+    async fn has_new_place(&self) -> bool {
+        let folders = self.folders.clone();
+        // A file system can be slow.
+        let places = run_blocking(move || {
+            Ok(folders
+                .iter()
+                .map(|folder| place(folder))
+                .collect::<Vec<_>>())
+        });
+        places.await.is_ok_and(|places| places != self.places)
+    }
+}
+
+/// The identity of a directory. A different directory at the same path has a
+/// different one.
+#[cfg(unix)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Place {
+    device: u64,
+    inode: u64,
+}
+
+/// The identity of a directory. A different directory at the same path has a
+/// different one.
+#[cfg(not(unix))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Place {
+    path: PathBuf,
+    created: Option<std::time::SystemTime>,
+}
+
+/// The place of the directory at `folder`, through each link. `None` when no
+/// directory is there.
+#[cfg(unix)]
+fn place(folder: &Path) -> Option<Place> {
+    use std::os::unix::fs::MetadataExt;
+
+    let metadata = folder.metadata().ok()?;
+    metadata.is_dir().then(|| Place {
+        device: metadata.dev(),
+        inode: metadata.ino(),
+    })
+}
+
+/// The place of the directory at `folder`, through each link. `None` when no
+/// directory is there.
+#[cfg(not(unix))]
+fn place(folder: &Path) -> Option<Place> {
+    let metadata = folder.metadata().ok().filter(std::fs::Metadata::is_dir)?;
+    Some(Place {
+        path: folder.canonicalize().ok()?,
+        created: metadata.created().ok(),
+    })
 }
 
 /// Waits until `changes` gets no notice for [`QUIET`], but not longer than
@@ -106,102 +170,51 @@ async fn settle(changes: &mut Receiver<()>) {
     timeout(LONGEST_SERIES, series).await.ok();
 }
 
-/// A watcher that sends a notice to `changes` for each change in `folder`, and
-/// for a new folder at that path, or a new link on the way to it. The texts are
-/// the answer of [`watch_folder`].
+/// The place of `folder`, and a watcher that sends a notice to `changes` for
+/// each change in it.
 fn watcher(
     folder: &Path,
     changes: &Sender<()>,
-) -> notify::Result<(RecommendedWatcher, Vec<String>)> {
+) -> (Option<Place>, notify::Result<RecommendedWatcher>) {
     let events = changes.clone();
-    let mut watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+    let watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
         // After an error, each file can be different.
         if event.as_ref().map_or(true, is_change) {
             events.send_replace(());
         }
-    })?;
-    let problems = watch_folder(&mut watcher, folder, changes)?;
-    Ok((watcher, problems))
+    });
+    match watcher {
+        Ok(mut watcher) => {
+            let (place, watched) = watch_folder(&mut watcher, folder, changes);
+            (place, watched.map(|()| watcher))
+        }
+        Err(error) => (place(folder), Err(error)),
+    }
 }
 
-/// Watches `folder` and the directories above it with `watcher`. The answer has
-/// one text for each directory above that has no watch. An error tells that the
-/// folder itself has no watch.
+/// Watches `folder` with `watcher`, if it is there. The answer has the place of
+/// the folder before the watch. An error tells that the folder has no watch.
 fn watch_folder(
     watcher: &mut impl Watcher,
     folder: &Path,
     changes: &Sender<()>,
-) -> notify::Result<Vec<String>> {
-    // The watch of the folder ends when the folder goes away, thus the
-    // directories above it tell of a new one. They come first, thus no new
-    // folder falls between the two.
-    let above = directories_above(folder);
-    let mut problems = Vec::new();
-    for directory in &above {
-        if !directory.is_dir() {
-            continue;
+) -> (Option<Place>, notify::Result<()>) {
+    // The look comes before the watch. Thus a swap between the two gives one
+    // notice too many, and not a lost one.
+    let place = place(folder);
+    if place.is_none() {
+        return (place, Ok(()));
+    }
+    let watched = match watcher.watch(folder, RecursiveMode::Recursive) {
+        // A build deleted the folder after the look. A file system can give its
+        // inode to the next folder, thus the compare of the places can miss that.
+        Err(error) if is_absent(&error) => {
+            changes.send_replace(());
+            Ok(())
         }
-        match watcher.watch(directory, RecursiveMode::NonRecursive) {
-            Ok(()) => {}
-            // A build deleted a directory during the walk. The notice makes the
-            // editor start the watch again.
-            Err(error) if is_absent(&error) => {
-                changes.send_replace(());
-            }
-            // The watch of the folder can still start.
-            Err(error) => problems.push(problem_above(folder, directory, &error)),
-        }
-    }
-    if folder.is_dir() {
-        match watcher.watch(folder, RecursiveMode::Recursive) {
-            Ok(()) => {}
-            Err(error) if is_absent(&error) => {
-                changes.send_replace(());
-            }
-            Err(error) => return Err(error),
-        }
-    }
-    // A directory that came before its parent had a watch gave no event, and it
-    // has no watch. The notice makes the editor start the watch again.
-    if directories_above(folder) != above {
-        changes.send_replace(());
-    }
-    Ok(problems)
-}
-
-/// The directories that tell of a new `folder`: each directory that holds a link
-/// on the way to it, and the nearest directory above its real path that exists.
-fn directories_above(folder: &Path) -> Vec<PathBuf> {
-    let mut directories = Vec::new();
-    let mut path = folder.to_path_buf();
-    for _ in 0..MOST_LINKS {
-        // A path with a slash at its end names the target of a link, not the link.
-        path = path.components().collect();
-        let Some((holder, next)) = follow_first_link(&path) else {
-            break;
-        };
-        directories.push(holder);
-        path = next;
-    }
-    let nearest = path.ancestors().skip(1).find(|above| above.is_dir());
-    directories.extend(nearest.map(Path::to_path_buf));
-    directories.sort();
-    directories.dedup();
-    directories
-}
-
-/// The directory that holds the first link of `path`, from the root down, and
-/// `path` with the target in place of that link.
-fn follow_first_link(path: &Path) -> Option<(PathBuf, PathBuf)> {
-    let mut parts: Vec<_> = path.ancestors().collect();
-    parts.reverse();
-    parts.into_iter().find_map(|link| {
-        let target = std::fs::read_link(link).ok()?;
-        let holder = link.parent()?;
-        let below = path.strip_prefix(link).ok()?;
-        // A relative target starts at the directory that holds the link.
-        Some((holder.to_path_buf(), holder.join(target).join(below)))
-    })
+        watched => watched,
+    };
+    (place, watched)
 }
 
 /// Whether `error` tells of a file or a folder that does not exist.
@@ -222,35 +235,18 @@ fn is_change(event: &notify::Event) -> bool {
     }
 }
 
-/// The next step for an `error` of a watch.
-fn next_step(error: &notify::Error) -> &'static str {
-    match error.kind {
+/// The text for the `folder` that the editor cannot watch.
+fn problem(folder: &Path, error: &notify::Error) -> String {
+    let next_step = match error.kind {
         ErrorKind::MaxFilesWatch => {
             "Give the user more watches (on Linux, the setting `fs.inotify.max_user_watches`), or \
              use a folder with fewer directories."
         }
         _ => "Correct the cause.",
-    }
-}
-
-/// The text for the `folder` that the editor cannot watch.
-fn problem(folder: &Path, error: &notify::Error) -> String {
-    let next_step = next_step(error);
+    };
     format!(
         "cannot watch the development folder {} ({error}), thus the editor does not load its \
          changes. {next_step} Then start the editor again.",
-        folder.display()
-    )
-}
-
-/// The text for a `directory` above `folder` that the editor cannot watch.
-fn problem_above(folder: &Path, directory: &Path, error: &notify::Error) -> String {
-    let next_step = next_step(error);
-    format!(
-        "cannot watch the directory {} ({error}). Thus, when a build replaces the development \
-         folder {} or a link on the way to it, the editor can miss the new files. {next_step} \
-         Then start the editor again.",
-        directory.display(),
         folder.display()
     )
 }
