@@ -18,9 +18,9 @@ clap = { version = "4.5", features = ["derive"] }
 # Serialization
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
-toml = "0.8"
-toml_edit = "0.22"
-yaml-rust2 = "0.12"
+toml = "1.2"
+toml_edit = "0.25"
+yaml-rust2 = "0.13"
 # The version of an NLE plugin (nle-plugins).
 semver = "1"
 
@@ -35,7 +35,7 @@ wasmtime-wasi = { version = "48.0.11", default-features = false, features = ["p2
 # copy of each.
 wit-bindgen = { version = "0.60", default-features = false, features = ["macros", "realloc", "std"] }
 # WASI 0.2 for nle-conformance-guest, which tests the sandbox of the plugins.
-wasip2 = "1"
+wasip2 = "2"
 # The tests of nle-plugins build components with these crates. The version is the
 # one that wasmtime 48 uses, thus the build holds one copy.
 wat = "~1.254"
@@ -59,11 +59,11 @@ aws-sigv4 = "1.5"
 rumqttc = { version = "0.25", default-features = false, features = ["use-rustls", "websocket"] }
 
 # File system
-walkdir = "2.5"
+walkdir = "3.1"
 ignore = "0.4"
-dirs = "6.0"
+dirs = "7.0"
 glob = "0.3"
-notify = "8.2"
+notify = "9.0"
 
 # Git
 # vendored-libgit2 compiles the bundled libgit2 and links it statically. A
@@ -72,13 +72,13 @@ notify = "8.2"
 # https transports are off, because no crate clones or fetches, and ssh links
 # the Homebrew OpenSSL dylib. Held by src/gitrdun/tests/integration/vendored_libgit2.rs.
 git2 = { version = "0.21", default-features = false, features = ["vendored-libgit2"] }
-gix = "0.83"
+gix = "0.91"
 
 # Hashing
 blake3 = "1.8"
-sha2 = "0.10"
-sha1 = "0.10"
-md-5 = "0.10"
+sha2 = "0.11"
+sha1 = "0.11"
+md-5 = "0.11"
 hex = "0.4"
 
 # Compression
@@ -88,9 +88,9 @@ flate2 = "1.1"
 crossterm = "0.29"
 ratatui = "0.30"
 colored = "3.1"
-comfy-table = "7.2"
+comfy-table = "8.0"
 indicatif = "0.18"
-dialoguer = "0.11"
+dialoguer = "0.12"
 terminal_size = "0.4"
 termion = "4.0"
 portable-pty = "0.9.0"
@@ -115,7 +115,7 @@ trippy-privilege = "0.13.0"
 
 # Date/time
 chrono = { version = "0.4", features = ["serde"] }
-chrono-english = "0.1"
+chrono-english = "0.2"
 # The IANA time zone database, for tests that need a zone with summer time
 # without a change to TZ for the whole process.
 chrono-tz = "0.10.4"
@@ -123,24 +123,24 @@ chrono-tz = "0.10.4"
 # Concurrency
 rayon = "1.11"
 crossbeam = "0.8"
-parking_lot = "0.12"
+parking_lot = "0.13"
 
 # Image processing
 image = "0.25"
 png = "0.18"
-qrcode = "0.14"
-base64 = "0.22"
-icy_sixel = "0.5"
+qrcode = "0.15"
+base64 = "0.23"
+icy_sixel = "0.7"
 
 # Random
-rand = "0.9"
+rand = "0.10"
 names = { version = "0.14", default-features = false }
 uuid = { version = "1", features = ["v4", "v5"] }
 
 # System info
-sysinfo = "0.36"
+sysinfo = "0.40"
 libc = "0.2"
-signal-hook = "0.3"
+signal-hook = "0.4"
 # Safe calls of the system for a crate that permits no unsafe code.
 rustix = "1.1"
 which = "8.0"
@@ -151,7 +151,7 @@ get_if_addrs = "0.5"
 memmap2 = "0.9"
 
 # Audio
-rodio = { version = "0.20", default-features = false, features = ["wav"] }
+rodio = { version = "0.23", default-features = false, features = ["wav"] }
 
 # Logging
 log = "0.4"
@@ -165,13 +165,13 @@ shlex = "2"
 # Misc
 # The HTML template of ccviz. The name of a template that ends in `.html` turns on
 # the escape of each value.
-minijinja = "2.0"
-syn = { version = "2", default-features = false, features = ["full", "parsing", "visit"] }
+minijinja = "3.1"
+syn = { version = "3", default-features = false, features = ["full", "parsing", "visit"] }
 proc-macro2 = "1"
 # CommonMark parser. Default features off: only the parser is wanted, not the
 # `getopts` binary or the `html` renderer.
 pulldown-cmark = { version = "0.13", default-features = false }
-tiktoken-rs = "0.5"
+tiktoken-rs = "0.12"
 num-format = "0.4"
 human_bytes = "0.4"
 unicode-width = "0.2"
@@ -192,7 +192,7 @@ csv = "1.4"
 # expression. Every grammar below is a C crate, and every one of them was
 # measured against `tree-sitter` 0.26: the ABI versions differ between
 # grammars, and the runtime accepts both 14 and 15.
-tree-sitter = "0.26"
+tree-sitter = "0.27"
 tree-sitter-rust = "0.24"
 tree-sitter-go = "0.25"
 tree-sitter-python = "0.25"
@@ -200,7 +200,7 @@ tree-sitter-javascript = "0.25"
 tree-sitter-typescript = "0.23"
 tree-sitter-java = "0.23"
 tree-sitter-kotlin-ng = "1.1"
-tree-sitter-c-sharp = "0.23"
+tree-sitter-c-sharp = "0.25"
 tree-sitter-ruby = "0.23"
 tree-sitter-swift = "0.7"
 tree-sitter-elixir = "0.3"
@@ -212,7 +212,7 @@ tree-sitter-zig = "1.1"
 # `brush-parser` 0.4.0 refused 27 rows, and `yash-syntax` 0.25.0 refused 185
 # rows (it has no process substitution). `yash-syntax` is also GPL-3.0, and this
 # workspace is MIT.
-brush-parser = "0.4"
+brush-parser = "0.5"
 
 # Dev dependencies
 tempfile = "3"
@@ -230,7 +230,7 @@ rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "
 tokio-rustls = "0.26"
 
 # Platform-specific
-procfs = "0.17"
+procfs = "0.18"
 core-foundation = "0.10"
 core-foundation-sys = "0.8"
 io-kit-sys = "0.5"
@@ -248,7 +248,7 @@ objc2-core-foundation = { version = "0.3.2", default-features = false }
 objc2 = "0.6.5"
 objc2-app-kit = { version = "0.3.2", default-features = false }
 objc2-foundation = { version = "0.3.2", default-features = false }
-windows-sys = { version = "0.60", features = [
+windows-sys = { version = "0.101", features = [
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_Foundation",
     "Win32_System_SystemInformation",
@@ -286,8 +286,8 @@ windows-sys = { version = "0.60", features = [
 # Remove the pins and the two npm pins when a stable dioxus-desktop uses
 # wry >= 0.54.
 tauri = "~2.9"
-tauri-runtime = "~2.9"
-tauri-utils = "~2.9"
+tauri-runtime = "~2.11"
+tauri-utils = "~2.11"
 tauri-build = "2"
 tauri-plugin-dialog = "2"
 
@@ -295,7 +295,7 @@ tauri-plugin-dialog = "2"
 # which enables multi-thread/serialized mode by default. There is no separate
 # "multi-thread" feature in rusqlite -- bundled already guarantees that
 # Connection is Send, which is required for Tauri's thread pool.
-rusqlite = { version = "0.43", features = ["bundled"] }
+rusqlite = { version = "0.44", features = ["bundled"] }
 
 # Type generation. The `specta::Type` derives on the msgs IPC types feed the
 # TypeScript exporter below.

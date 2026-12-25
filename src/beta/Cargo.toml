@@ -18,8 +18,8 @@ chrono = "0.4"
 flate2 = "1.0"
 
 # Export functionality dependencies
-minijinja = "2.0"          # Template engine for web export
-base64 = "0.22"            # Data embedding for web export
+minijinja = "3.1"          # Template engine for web export
+base64 = "0.23"            # Data embedding for web export
 termvideo.workspace = true # The video export, and the rules of an annotation
 unicode-width.workspace = true # The terminal columns of an annotation text in `beta play`
 stopsignals.workspace = true # The signals that stop a recording
