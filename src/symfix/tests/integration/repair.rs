@@ -23,11 +23,6 @@
 //! not shape that a repair answers.
 
 #![cfg(unix)]
-#![allow(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    reason = "every unwrap and expect in this file is an assertion, not an unhandled error: on the temporary directory the test just made, on the links and files it just wrote there, and on the report it just read back. The error paths of the library are read through the writers and the summary, never through a panic"
-)]
 
 use std::ffi::OsString;
 use std::fs;

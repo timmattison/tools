@@ -32,11 +32,6 @@
 //! measure the machine rather than the code, so there is none.
 
 #![cfg(unix)]
-#![allow(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    reason = "every unwrap and expect in this file is an assertion, not an unhandled error: on the temporary directory the test just made, on the links and files it just wrote there, and on the streams it just read back. The behavior of the binary is read through its status and its two streams, never through a panic"
-)]
 
 use std::fs;
 use std::os::unix::fs::symlink;
