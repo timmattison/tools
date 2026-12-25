@@ -88,7 +88,6 @@ pub const ALLOWED_SPLIT_TESTS: &[AllowedPackage] = &[
     AllowedPackage::issue_971("faulte"),
     AllowedPackage::issue_971("gitnuke"),
     AllowedPackage::issue_971("gitrdun"),
-    AllowedPackage::issue_971("glance"),
     AllowedPackage::issue_971("grind"),
     AllowedPackage::issue_971("grist"),
     AllowedPackage::issue_971("httpfile"),

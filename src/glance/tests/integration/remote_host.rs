@@ -1,4 +1,3 @@
-#![deny(unsafe_code)]
 //! The check of a real second host through `ssh`, a Mac or a Linux host.
 //!
 //! No hook and no CI job runs this test, and the repository holds no host
@@ -8,7 +7,7 @@
 //! ```text
 //! GLANCE_REMOTE_DESTINATION=<destination> \
 //! GLANCE_REMOTE_BINARY='~/glance-branch/bin/glance' \
-//!   cargo test -p glance --test remote-host -- --ignored --nocapture
+//!   cargo test -p glance --test integration remote_host:: -- --ignored --nocapture
 //! ```
 //!
 //! The test prints each sample with `<host>` in place of the host name, so its

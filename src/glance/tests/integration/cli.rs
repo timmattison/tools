@@ -1,4 +1,3 @@
-#![deny(unsafe_code)]
 //! Tests that run the built `glance` binary.
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]

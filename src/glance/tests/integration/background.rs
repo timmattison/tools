@@ -1,5 +1,4 @@
 #![cfg(target_os = "macos")]
-#![deny(unsafe_code)]
 //! Tests of the status item that one run of `glance` starts and the next run
 //! stops.
 //!
