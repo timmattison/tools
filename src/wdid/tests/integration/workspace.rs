@@ -4,15 +4,13 @@
 //! Each test of step 3 uses a cargo home in a temporary directory, with a
 //! fixture records file and a fixture checkout that `gitscratch` builds.
 
-mod support;
-
 use std::path::{Path, PathBuf};
 
-use gitscratch::testing::{not_a_repository, TestRepo};
-use support::{
+use crate::support::{
     git_key, short, workspace_repository, CargoHome, Installed, BINARY, CHECKOUT_DIRECTORY,
     OTHER_COMMIT, REPOSITORY_URL,
 };
+use gitscratch::testing::{not_a_repository, TestRepo};
 use wdid::catalog::{InstallLocation, Programs};
 use wdid::workspace::{find, FoundBy, Workspace};
 
@@ -70,7 +68,7 @@ fn the_records_file_is_in_the_install_root_and_the_checkout_is_in_the_cargo_home
     let home = CargoHome::new();
     let checkout = home.add_checkout(&source, CHECKOUT_DIRECTORY, short(&commit));
     let install_root = tempfile::tempdir().unwrap();
-    support::write_records(
+    crate::support::write_records(
         install_root.path(),
         &[(&git_key(BINARY, REPOSITORY_URL, &commit), &[BINARY])],
     );
@@ -358,7 +356,7 @@ fn a_records_file_without_the_binary_is_an_error_that_names_repo_and_the_reason(
 #[test]
 fn a_records_file_that_is_not_json_is_an_error_that_names_repo_and_the_reason() {
     let home = CargoHome::new();
-    std::fs::write(home.path().join(support::RECORDS_FILE), "not json").unwrap();
+    std::fs::write(home.path().join(crate::support::RECORDS_FILE), "not json").unwrap();
 
     let message = error_outside(&home.location());
 
@@ -421,7 +419,7 @@ fn a_checkout_directory_without_a_repository_is_an_error_that_names_repo_and_the
     let cargo_home = outer.path().join("cargo-home");
     let checkouts = cargo_home.join("git").join("checkouts");
     std::fs::create_dir_all(checkouts.join(CHECKOUT_DIRECTORY).join(short(OTHER_COMMIT))).unwrap();
-    support::write_records(
+    crate::support::write_records(
         &cargo_home,
         &[(&git_key(BINARY, REPOSITORY_URL, OTHER_COMMIT), &[BINARY])],
     );

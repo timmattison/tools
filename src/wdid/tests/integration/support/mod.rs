@@ -2,11 +2,6 @@
 //! that holds a cargo workspace, and a cargo home with the records of the
 //! installs and the checkouts of cargo.
 
-#![allow(
-    dead_code,
-    reason = "each test binary uses a different part of this module"
-)]
-
 use std::path::{Path, PathBuf};
 
 use gitscratch::testing::TestRepo;

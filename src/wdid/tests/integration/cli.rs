@@ -5,8 +5,6 @@
 //! that runs the real git. The fixture workspace has two tools,
 //! `wdid-fixture-one` and `wdid-fixture-two`.
 
-mod support;
-
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
@@ -553,10 +551,14 @@ fn a_use_through_an_alias_of_the_real_zsh_counts_for_the_tool() {
 
 /// Says that the `workspace` block of `document` names the checkout of
 /// `installed`, found by step 3.
-fn assert_installed_workspace(document: &Value, installed: &support::Installed) {
+fn assert_installed_workspace(document: &Value, installed: &crate::support::Installed) {
     let workspace = &document["workspace"];
     assert_eq!(workspace["found_by"], "installed_git", "{document}");
-    assert_eq!(workspace["url"], support::REPOSITORY_URL, "{document}");
+    assert_eq!(
+        workspace["url"],
+        crate::support::REPOSITORY_URL,
+        "{document}"
+    );
     assert_eq!(workspace["commit"], installed.commit.as_str(), "{document}");
     let root = PathBuf::from(workspace["root"].as_str().unwrap());
     assert_eq!(
@@ -566,7 +568,7 @@ fn assert_installed_workspace(document: &Value, installed: &support::Installed) 
 }
 
 /// Runs `wdid --no-shell --json` in `cwd`, with `home` as the cargo home.
-fn run_in(setup: &Setup, home: &support::CargoHome, cwd: &Path) -> Output {
+fn run_in(setup: &Setup, home: &crate::support::CargoHome, cwd: &Path) -> Output {
     setup
         .command()
         .env("CARGO_HOME", home.path())
@@ -580,7 +582,7 @@ fn run_in(setup: &Setup, home: &support::CargoHome, cwd: &Path) -> Output {
 #[test]
 fn outside_each_work_tree_the_report_is_on_the_source_of_the_installed_wdid() {
     let setup = Setup::new(&Atuin::Rows(&[row(1, "wdid-fixture-one a")]));
-    let installed = support::Installed::new();
+    let installed = crate::support::Installed::new();
     let cwd = gitscratch::testing::not_a_repository();
 
     let document = json(&run_in(&setup, &installed.home, cwd.path()));
@@ -593,7 +595,7 @@ fn outside_each_work_tree_the_report_is_on_the_source_of_the_installed_wdid() {
 #[test]
 fn in_a_work_tree_without_a_cargo_toml_the_report_is_on_the_source_of_the_installed_wdid() {
     let setup = Setup::new(&Atuin::Rows(&[row(1, "wdid-fixture-one a")]));
-    let installed = support::Installed::new();
+    let installed = crate::support::Installed::new();
     let work_tree = gitscratch::testing::TestRepo::init();
     work_tree.commit_file("README.md", "not a workspace\n", "add a readme");
 
@@ -609,7 +611,7 @@ fn in_a_work_tree_without_a_cargo_toml_the_report_is_on_the_source_of_the_instal
 #[test]
 fn in_a_cargo_workspace_the_report_is_on_that_workspace() {
     let setup = Setup::new(&Atuin::Rows(&[row(1, "wdid-fixture-one a")]));
-    let installed = support::Installed::new();
+    let installed = crate::support::Installed::new();
 
     let document = json(&run_in(&setup, &installed.home, setup.workspace.path()));
 
@@ -625,7 +627,7 @@ fn in_a_cargo_workspace_the_report_is_on_that_workspace() {
 #[test]
 fn outside_each_work_tree_without_a_record_the_error_names_repo_and_the_reason() {
     let setup = Setup::new(&Atuin::Rows(&[row(1, "wdid-fixture-one a")]));
-    let home = support::CargoHome::new();
+    let home = crate::support::CargoHome::new();
     let cwd = gitscratch::testing::not_a_repository();
 
     let output = run_in(&setup, &home, cwd.path());
