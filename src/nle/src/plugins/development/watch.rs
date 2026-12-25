@@ -107,8 +107,8 @@ async fn settle(changes: &mut Receiver<()>) {
 }
 
 /// A watcher that sends a notice to `changes` for each change in `folder`, and
-/// for a new folder or link at that path. The texts are the answer of
-/// [`watch_folder`].
+/// for a new folder at that path, or a new link on the way to it. The texts are
+/// the answer of [`watch_folder`].
 fn watcher(
     folder: &Path,
     changes: &Sender<()>,
@@ -169,36 +169,39 @@ fn watch_folder(
     Ok(problems)
 }
 
-/// The directories that tell of a new `folder`: the nearest directory above it
-/// that exists, and, when a link is on the way to it, also the nearest
-/// directory above the target of that link.
+/// The directories that tell of a new `folder`: each directory that holds a link
+/// on the way to it, and the nearest directory above its real path that exists.
 fn directories_above(folder: &Path) -> Vec<PathBuf> {
     let mut directories = Vec::new();
     let mut path = folder.to_path_buf();
     for _ in 0..MOST_LINKS {
-        let Some(nearest) = path.ancestors().skip(1).find(|above| above.is_dir()) else {
+        // A path with a slash at its end names the target of a link, not the link.
+        path = path.components().collect();
+        let Some((holder, next)) = follow_first_link(&path) else {
             break;
         };
-        let nearest = nearest.to_path_buf();
-        if !directories.contains(&nearest) {
-            directories.push(nearest.clone());
-        }
-        // The first part of the path below that directory can be a link with no
-        // directory at its target.
-        let Ok(below) = path.strip_prefix(&nearest) else {
-            break;
-        };
-        let mut parts = below.components();
-        let Some(first) = parts.next() else {
-            break;
-        };
-        let Ok(target) = std::fs::read_link(nearest.join(first)) else {
-            break;
-        };
-        // A relative target starts at the directory that holds the link.
-        path = nearest.join(target).join(parts.as_path());
+        directories.push(holder);
+        path = next;
     }
+    let nearest = path.ancestors().skip(1).find(|above| above.is_dir());
+    directories.extend(nearest.map(Path::to_path_buf));
+    directories.sort();
+    directories.dedup();
     directories
+}
+
+/// The directory that holds the first link of `path`, from the root down, and
+/// `path` with the target in place of that link.
+fn follow_first_link(path: &Path) -> Option<(PathBuf, PathBuf)> {
+    let mut parts: Vec<_> = path.ancestors().collect();
+    parts.reverse();
+    parts.into_iter().find_map(|link| {
+        let target = std::fs::read_link(link).ok()?;
+        let holder = link.parent()?;
+        let below = path.strip_prefix(link).ok()?;
+        // A relative target starts at the directory that holds the link.
+        Some((holder.to_path_buf(), holder.join(target).join(below)))
+    })
 }
 
 /// Whether `error` tells of a file or a folder that does not exist.
@@ -244,9 +247,9 @@ fn problem(folder: &Path, error: &notify::Error) -> String {
 fn problem_above(folder: &Path, directory: &Path, error: &notify::Error) -> String {
     let next_step = next_step(error);
     format!(
-        "cannot watch the directory {} ({error}). Thus, when a build deletes the development \
-         folder {} and makes it again, the editor does not load the new files. {next_step} Then \
-         start the editor again.",
+        "cannot watch the directory {} ({error}). Thus, when a build replaces the development \
+         folder {} or a link on the way to it, the editor can miss the new files. {next_step} \
+         Then start the editor again.",
         directory.display(),
         folder.display()
     )
