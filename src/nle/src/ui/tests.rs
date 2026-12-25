@@ -602,6 +602,8 @@ const HUD_INPUTS: usize = 20;
 const CHAPTER_INPUTS: usize = 30;
 /// The place of the first field of the annotation panel.
 const ANNOTATION_INPUTS: usize = 33;
+/// The place of the first field of the zoom panel.
+const ZOOM_INPUTS: usize = 46;
 
 /// A window of the app that a test drives: it renders, it clicks, and it
 /// reads the page as text.
@@ -1031,12 +1033,13 @@ impl Window {
     /// panel, then the time, the label, and the search fields of the chapter
     /// panel, then the Start, Duration, Kind, and Transition fields of the
     /// annotation panel, and its Fade time, Text, Position, Row, Column,
-    /// Background, Text color, Font scale, and Corner radius fields. An export
-    /// bar that shows no video settings has no `input` listener.
+    /// Background, Text color, Font scale, and Corner radius fields, then the
+    /// eight fields of the zoom panel, from the last one to the first one. An
+    /// export bar that shows no video settings has no `input` listener.
     ///
     /// The fields of the Plugins section come from the first render, thus they
     /// are not in this list.
-    fn open_inputs(&self) -> [ElementId; 46] {
+    fn open_inputs(&self) -> [ElementId; 54] {
         self.listeners
             .get("input")
             .map(|inputs| inputs[PLUGIN_INPUTS..].to_vec())
@@ -1129,6 +1132,12 @@ impl Window {
         [background, foreground]
     }
 
+    /// The fields of the zoom panel: Transition time, Last column, First column,
+    /// Last row, First row, Level, Duration, and Start, in this order.
+    fn zoom_fields(&self) -> [ElementId; 8] {
+        self.open_inputs_at(ZOOM_INPUTS)
+    }
+
     /// The Compress Idle Time button. `open_recording` noted it.
     fn compress_button(&self) -> ElementId {
         self.compress.expect("a window with an idle panel")
@@ -1153,13 +1162,13 @@ impl Window {
     /// Time of the idle panel, Apply Redaction of the redaction panel, Apply
     /// Color Scheme of the color scheme panel, Add Keystroke HUD of the
     /// keystroke HUD panel, Add Chapter of the chapter panel, Add Annotation and
-    /// the three presets of the annotation panel, the Add Track, Cut, Pause Tool,
-    /// Zoom out, Zoom in, and Fit buttons of the timeline, then Play and Stop of
+    /// the three presets of the annotation panel, Add Zoom of the zoom panel, the
+    /// Add Track, Cut, Pause Tool, Zoom out, Zoom in, and Fit buttons of the timeline, then Play and Stop of
     /// the preview toolbar. The properties panel mounts before the timeline, and
     /// the timeline before the preview toolbar, as for the input listeners. Each more clip adds the two
     /// buttons of its row, and a recording with chapters adds the buttons of its
     /// rows, thus this list is for a recording with one clip and no chapter.
-    fn load_buttons(&self) -> [ElementId; 23] {
+    fn load_buttons(&self) -> [ElementId; 24] {
         let export = self.export_button();
         let buttons: Vec<ElementId> = self
             .newest
@@ -1219,7 +1228,7 @@ impl Window {
             ),
             "the page does not hold {APPLY_SPEED_LABEL}, then {SKIP_TO_END_LABEL}, then {APPLY_IDLE_LABEL}, then {APPLY_REDACTION_LABEL}: {page}"
         );
-        let [_, _, apply, skip, accelerate, summarize, compress, redact, apply_color, add_hud, _, _, _, _, _, _, _, pause_tool, _, zoom_in, _, play, stop] =
+        let [_, _, apply, skip, accelerate, summarize, compress, redact, apply_color, add_hud, _, _, _, _, _, _, _, _, pause_tool, _, zoom_in, _, play, stop] =
             self.load_buttons();
         self.apply = Some(apply);
         self.fast_forward_buttons = Some([skip, accelerate, summarize]);
@@ -3657,8 +3666,9 @@ async fn the_fast_forward_panel_shows_its_fields_buttons_and_hint() {
         assert!(page.contains(text), "{text} missing in {page}");
     }
     // The two line counts of the fast-forward panel, the idle threshold of the
-    // idle panel, and the Duration field of the annotation panel.
-    assert_eq!(page.matches("value=\"3\"").count(), 4, "{page}");
+    // idle panel, and the Duration fields of the annotation panel and of the zoom
+    // panel.
+    assert_eq!(page.matches("value=\"3\"").count(), 5, "{page}");
     // The speed panel, the fast-forward panel, the color scheme panel, and the
     // keystroke HUD panel.
     assert_eq!(page.matches("Start (s)").count(), 4, "{page}");
@@ -6088,10 +6098,11 @@ impl Window {
     /// of the redaction panel, the Start and End fields of the color scheme
     /// panel, the Start, End, Duration, and Fade fields of the keystroke HUD
     /// panel, the time, the label, and the search fields of the chapter panel,
-    /// and the text fields and the text area of the annotation panel.
+    /// the text fields and the text area of the annotation panel, and the fields
+    /// of the zoom panel.
     /// The two text fields of the export bar show only for a video kind, thus
     /// `video_fields` gives them.
-    fn text_fields(&self) -> [ElementId; 32] {
+    fn text_fields(&self) -> [ElementId; 40] {
         let [start, end, speed] = self.speed_fields();
         let [ff_start, ff_end, ff_speed, first, last] = self.fast_forward_fields();
         let [threshold, compress_to, top, bottom] = self.idle_fields();
@@ -6101,6 +6112,8 @@ impl Window {
         let [chapter_time, chapter_label, chapter_search] = self.chapter_fields();
         let [a_start, a_duration, a_text, font_scale, corner_radius, fade, row, column] =
             self.annotation_fields();
+        let [move_time, last_column, first_column, last_row, first_row, level, z_duration, z_start] =
+            self.zoom_fields();
         [
             start,
             end,
@@ -6134,6 +6147,14 @@ impl Window {
             fade,
             row,
             column,
+            z_start,
+            z_duration,
+            level,
+            first_row,
+            last_row,
+            first_column,
+            last_column,
+            move_time,
         ]
     }
 

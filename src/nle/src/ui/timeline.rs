@@ -1,9 +1,9 @@
 //! The view of the timeline: the Add Track button, the Cut button, the Pause
 //! Tool button, and the zoom buttons, the ruler, the tracks with a block for
 //! each clip, the event density of each clip, the marks where the terminal size
-//! changes, the chapter markers, a bar for each annotation, a mark for each
-//! pause, a mark at each place where a redaction changed an event, the band of
-//! the selection, and the playhead.
+//! changes, the chapter markers, a bar for each annotation, a bar for each zoom, a
+//! mark for each pause, a mark at each place where a redaction changed an event,
+//! the band of the selection, and the playhead.
 //!
 //! The view shows project time, before the filters. `App` holds the zoom, the
 //! scroll, and the selection, so a new recording opens with the whole project
@@ -37,6 +37,7 @@ use super::chapters::edit_document as edit_document_unrendered;
 use super::clips::MOVE_FAILED_PREFIX;
 use super::pauses::{PauseTool, ADD_PAUSE_FAILED_PREFIX};
 use super::preview::{RenderedState, Transport};
+use super::zooms::{level_text, place_text};
 use super::{edit_document, Document, UNTITLED};
 use crate::annotation::{AnnotationId, AnnotationMarker};
 use crate::editor::Edit;
@@ -327,6 +328,11 @@ pub(super) fn TimelineView(
         .annotations
         .iter()
         .filter_map(|marker| AnnotationRow::of(marker, bar_ends, frame, bar_drag))
+        .collect();
+    let zooms: Vec<ZoomRow> = project
+        .zooms
+        .iter()
+        .filter_map(|marker| ZoomRow::of(marker, frame))
         .collect();
     let pauses: Vec<PauseRow> = pause_marks(&open.editor)
         .iter()
@@ -931,6 +937,19 @@ pub(super) fn TimelineView(
                     }
                 }
             }
+            for row in zooms {
+                div {
+                    key: "{row.key}",
+                    class: "zoom-mark",
+                    style: "left: {row.x}px; width: {row.width}px;",
+                    span {
+                        class: "zoom-mark-label",
+                        title: "{row.description}",
+                        aria_label: "{row.description}",
+                        "{row.label}"
+                    }
+                }
+            }
             for row in pauses {
                 div {
                     key: "{row.key}",
@@ -1280,8 +1299,8 @@ impl ChapterRow {
     }
 }
 
-/// The least width of a bar of a time span, in pixels: an annotation bar or
-/// the band of the selection. A shorter span gets this width, so it stays
+/// The least width of a bar of a time span, in pixels: an annotation bar, a zoom
+/// bar, or the band of the selection. A shorter span gets this width, so it stays
 /// visible.
 const MIN_SPAN_WIDTH: f64 = 2.0;
 
@@ -1387,8 +1406,26 @@ struct ZoomRow {
 }
 
 impl ZoomRow {
-    fn of(_marker: &ZoomMarker, _frame: Frame) -> Option<Self> {
-        None
+    /// The row of `marker` in `frame`, or `None` for a zoom outside the window.
+    /// The bar is clamped to the window, and it is at least `MIN_SPAN_WIDTH`
+    /// pixels wide (see `span_in_window`). It has no drag.
+    fn of(marker: &ZoomMarker, frame: Frame) -> Option<Self> {
+        let start = marker.start.get();
+        let end = start + marker.duration.get();
+        let (x, width) = span_in_window(start, end, frame)?;
+        let label = format!("Zoom {}", level_text(&marker.content));
+        Some(Self {
+            key: marker.id.0,
+            x,
+            width,
+            description: format!(
+                "{label} into {} from {} to {}",
+                place_text(&marker.content),
+                format_clock(start, true),
+                format_clock(end, true)
+            ),
+            label,
+        })
     }
 }
 

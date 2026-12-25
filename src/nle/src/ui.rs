@@ -9,8 +9,8 @@
 //! fast-forward panel, the idle panel, the pause panel, the redaction panel,
 //! the color scheme panel, the keystroke HUD panel, the Plugin Filters panel of
 //! the `plugin_form` module, the Analyzers panel of the `analyzers` module, the
-//! chapter panel, and the annotation panel. Below them, also with no recording,
-//! it holds the Plugins section of the `plugins` module. The speed panel and
+//! chapter panel, the annotation panel, and the zoom panel. Below them, also with
+//! no recording, it holds the Plugins section of the `plugins` module. The speed panel and
 //! the fast-forward panel take their region from the selection of the timeline,
 //! through the `region_fields` module, which also renders the top of those two
 //! panels: the heading, the hints, and the Start and End fields. The open
@@ -45,6 +45,7 @@ use crate::types::{AppliedFilter, EditProject, FilterRegion, Seconds};
 use analyzers::{use_analyses, Analyses, AnalyzersPanel};
 use annotations::AnnotationsPanel;
 use chapters::ChaptersPanel;
+use zooms::ZoomsPanel;
 
 use crate::format::{file_name, format_duration, format_recorded};
 use crate::types::{LoadedRecording, RecordingMetadata};
@@ -772,8 +773,8 @@ fn mark_text(mark: &Mark) -> String {
 /// The metadata of the open recording, the clip list, the speed panel, the
 /// fast-forward panel, the idle panel, the pause panel, the duration after all
 /// edits, the redaction panel, the color scheme panel, the keystroke HUD panel,
-/// the Plugin Filters panel, the Analyzers panel, the chapter panel, and the
-/// annotation panel. `selection` holds the region that a person selected on the
+/// the Plugin Filters panel, the Analyzers panel, the chapter panel, the
+/// annotation panel, and the zoom panel. `selection` holds the region that a person selected on the
 /// timeline. The speed panel and the fast-forward panel take their region from
 /// it, through the time map of `rendered`. The pause panel sets the duration of
 /// the next pause of `pause_tool`. The Plugin Filters panel and the Analyzers
@@ -822,6 +823,7 @@ fn PropertiesPanel(
                 {rsx! { RenderersPanel { key: "{serial}", loaded, plugins, on_result } }}
                 {rsx! { ChaptersPanel { key: "{serial}", loaded, on_result } }}
                 {rsx! { AnnotationsPanel { key: "{serial}", loaded, on_result } }}
+                {rsx! { ZoomsPanel { key: "{serial}", loaded, on_result } }}
             } else {
                 div { class: "placeholder", "No recording loaded" }
             }

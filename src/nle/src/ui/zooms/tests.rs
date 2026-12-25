@@ -205,9 +205,13 @@ impl Panel {
         let mut dom = VirtualDom::new(root).with_root_context(setup.clone());
         let edits = dom.rebuild_to_vec().edits;
         let newest_clicks = listeners(&edits, "click");
+        // Each field is a dynamic part of the panel, and Dioxus creates those
+        // parts from the last one to the first one.
+        let mut inputs = listeners(&edits, "input");
+        inputs.reverse();
         Self {
             dom,
-            inputs: listeners(&edits, "input"),
+            inputs,
             add: newest_clicks.first().copied(),
             newest_clicks,
             setup,

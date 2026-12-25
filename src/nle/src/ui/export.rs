@@ -423,7 +423,8 @@ pub(super) fn ExportBar(
                     "{COMPRESS_LABEL}"
                 }
             }
-            // Only a video has frames for the renderers of the project, and it draws no highlight.
+            // Only a video has frames for the renderers of the project, and it draws no
+            // highlight and no zoom.
             if is_video {
                 VideoNotice { loaded }
             } else {
@@ -537,13 +538,21 @@ async fn export_once(
 }
 
 /// The text of the notice of the export bar for a video, or `None` for a project
-/// whose video shows each part of it. A video draws no highlight.
+/// whose video shows each part of it. A video draws no highlight and no zoom.
 fn video_notice(project: &EditProject) -> Option<String> {
-    project
+    let has_highlight = project
         .annotations
         .iter()
-        .any(|entry| matches!(entry.content.shape, AnnotationShape::Highlight { .. }))
-        .then(|| "A video does not show the highlights. Export a web page to show them.".to_owned())
+        .any(|entry| matches!(entry.content.shape, AnnotationShape::Highlight { .. }));
+    let missing = match (has_highlight, !project.zooms.is_empty()) {
+        (true, true) => "the highlights and the zooms",
+        (true, false) => "the highlights",
+        (false, true) => "the zooms",
+        (false, false) => return None,
+    };
+    Some(format!(
+        "A video does not show {missing}. Export a web page to show them."
+    ))
 }
 
 /// The notice of the export bar for a video. It shows nothing when
