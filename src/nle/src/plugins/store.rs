@@ -194,9 +194,10 @@ impl PluginStore {
     }
 
     /// Loads the `old` development folders again when the files of one of them
-    /// changed. The answer is `None` when no file changed. Each other rule is the
-    /// one of [`Self::load`]. Thus a panic is the failure of each folder, and the
-    /// old plugins stay.
+    /// changed, or when the last load of one failed for a cause that is not in its
+    /// files. Else the answer is `None`. Each other rule is the one of
+    /// [`Self::load`]. Thus a panic is the failure of each folder, and the old
+    /// plugins stay.
     pub async fn reload_development(
         &self,
         limits: PluginLimits,
