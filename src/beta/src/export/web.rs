@@ -2555,6 +2555,10 @@ console.log(host.parentNode.children.map((e) => e.className || 'terminal').join(
         let dim = z_index(&html, ".zoom-overlay");
         let highlights = z_index(&html, ".highlight-overlay");
         assert!(dim < highlights, "dim {dim}, highlights {highlights}");
-        assert!(css_rule(&html, ".zoom-overlay").contains("pointer-events: none;"));
+        let overlay = css_rule(&html, ".zoom-overlay");
+        assert!(overlay.contains("pointer-events: none;"), "{overlay}");
+        // The shadow of a dim is larger than the screen. Without this rule, it
+        // also covers the controls of the page.
+        assert!(overlay.contains("overflow: hidden;"), "{overlay}");
     }
 }
