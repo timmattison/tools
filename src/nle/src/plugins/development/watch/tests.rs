@@ -213,6 +213,66 @@ fn a_parent_that_comes_during_the_start_gives_a_notice() {
     assert!(seen.has_changed().expect("a sender"), "a new parent");
 }
 
+/// inotify needs the right to read a directory, thus a directory above the folder
+/// can refuse its watch.
+#[test]
+fn a_directory_above_with_no_watch_does_not_stop_the_watch_of_the_folder() {
+    let root = tempfile::tempdir().expect("a temporary folder");
+    let plugin = root.path().join("plugin");
+    fs::create_dir(&plugin).expect("the folder");
+    let (changes, _seen) = tokio::sync::watch::channel(());
+    let mut watched = Vec::new();
+    let mut refused = AtEachWatch(|path: &Path| {
+        watched.push(path.to_path_buf());
+        if path == root.path() {
+            let denied = io::Error::from(io::ErrorKind::PermissionDenied);
+            return Err(notify::Error::io(denied));
+        }
+        Ok(())
+    });
+    let problems = watch_folder(&mut refused, &plugin, &changes).expect("a watch");
+    assert!(watched.contains(&plugin), "{watched:?}");
+    let [problem] = problems.as_slice() else {
+        panic!("not one problem: {problems:?}");
+    };
+    for part in [
+        format!("cannot watch the directory {} (", root.path().display()),
+        format!("the development folder {} ", plugin.display()),
+        "start the editor again".to_owned(),
+    ] {
+        assert!(problem.contains(&part), "no {part} in {problem}");
+    }
+}
+
+/// The owner of a directory with the mode 0311 has the rights that another user
+/// has with the mode 0711: search, but no read. Thus that user can open a folder
+/// in it, but cannot watch it.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_parent_that_the_user_cannot_read_does_not_stop_the_hot_reload() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = tempfile::tempdir().expect("a temporary folder");
+    let parent = root.path().join("parent");
+    let plugin = parent.join("plugin");
+    fs::create_dir_all(&plugin).expect("the folders");
+    let set_mode = |mode| {
+        fs::set_permissions(&parent, fs::Permissions::from_mode(mode)).expect("the rights");
+    };
+    set_mode(0o311);
+    if fs::read_dir(&parent).is_ok() {
+        // The user root reads each directory, thus this problem cannot occur.
+        return;
+    }
+    let mut watch = FolderWatch::new(vec![plugin.clone()]);
+    let problems = watch.start().await;
+    // The drop of the temporary folder needs the right to read the parent.
+    set_mode(0o700);
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    write(&plugin.join("plugin.wasm"));
+    assert_change(&mut watch, "a file of the folder").await;
+}
+
 /// The load reads the files. If the watch told of a read, each load started the
 /// next one.
 #[test]

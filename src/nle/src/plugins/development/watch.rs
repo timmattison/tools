@@ -121,7 +121,7 @@ fn watch_folder(
     watcher: &mut impl Watcher,
     folder: &Path,
     changes: &Sender<()>,
-) -> notify::Result<()> {
+) -> notify::Result<Vec<String>> {
     // The watch of the folder ends when the folder goes away, thus the
     // directories above it tell of a new one. They come first, thus no new
     // folder falls between the two.
@@ -148,7 +148,7 @@ fn watch_folder(
     if directories_above(folder) != above {
         changes.send_replace(());
     }
-    Ok(())
+    Ok(Vec::new())
 }
 
 /// The directories that tell of a new `folder`: the nearest directory above it
