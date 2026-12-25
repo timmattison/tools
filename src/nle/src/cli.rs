@@ -27,15 +27,20 @@ impl Cli {
     /// flags.
     ///
     /// Each path is absolute, because the window shows it. A folder that occurs
-    /// more than one time counts one time, because two folders with one plugin
-    /// name do not load. A folder that does not exist is no error here: the
-    /// window gives the reason, and it loads the plugin when the folder comes.
+    /// more than one time counts one time, also with a different path, because two
+    /// folders with one plugin name do not load. The first path stays. A folder
+    /// that does not exist is no error here: the window gives the reason, and it
+    /// loads the plugin when the folder comes.
     #[must_use]
     pub fn development_folders(&self) -> Vec<PathBuf> {
         let mut folders = Vec::new();
+        let mut seen = Vec::new();
         for path in &self.plugin_dev {
             let folder = std::path::absolute(path).unwrap_or_else(|_| path.clone());
-            if !folders.contains(&folder) {
+            // The path with no link and no `..`, when the folder exists.
+            let same = folder.canonicalize().unwrap_or_else(|_| folder.clone());
+            if !seen.contains(&same) {
+                seen.push(same);
                 folders.push(folder);
             }
         }
