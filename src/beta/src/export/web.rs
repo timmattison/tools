@@ -901,26 +901,54 @@ const document = {
     createElement(tag) { return makeElement(tag); },
     addEventListener() {},
 };
-const window = { addEventListener() {} };
-// A screen of 800 by 480 pixels: with 80 columns and 24 rows, a cell is 10 by 20.
+const window = {
+    listeners: {},
+    addEventListener(type, fn) { this.listeners[type] = fn; },
+};
+// The room that the page has for the terminal, in pixels. A test can change it.
+const viewport = { width: 1360, height: 620 };
+// A cell is 10 by 20 pixels at the font size 14, and it scales with the font size.
+// Thus a screen of 80 columns and 24 rows is 800 by 480 pixels.
+function cellSize(options) {
+    return { width: options.fontSize * 10 / 14, height: options.fontSize * 20 / 14 };
+}
 class Terminal {
     constructor(options) {
         this.options = options;
         this.cols = options.cols;
         this.rows = options.rows;
+        const terminal = this;
+        const screen = {
+            get offsetWidth() { return terminal.cols * cellSize(terminal.options).width; },
+            get offsetHeight() { return terminal.rows * cellSize(terminal.options).height; },
+        };
         this.element = {
             querySelector(selector) {
-                return selector === '.xterm-screen' ? { offsetWidth: 800, offsetHeight: 480 } : null;
+                return selector === '.xterm-screen' ? screen : null;
             },
         };
     }
-    loadAddon() {}
+    loadAddon(addon) { addon.activate(this); }
     open() {}
     write() {}
     reset() {}
     clear() {}
 }
-const FitAddon = { FitAddon: class { fit() {} } };
+// As the real addon does, `fit` gives the terminal the columns and the rows that
+// fill the room of the page.
+const FitAddon = {
+    FitAddon: class {
+        activate(terminal) { this.terminal = terminal; }
+        proposeDimensions() {
+            const cell = cellSize(this.terminal.options);
+            return {
+                cols: Math.max(2, Math.floor(viewport.width / cell.width)),
+                rows: Math.max(1, Math.floor(viewport.height / cell.height)),
+            };
+        }
+        fit() { Object.assign(this.terminal, this.proposeDimensions()); }
+    },
+};
 const requestAnimationFrame = () => 0;
 const pako = {};
 "#;
@@ -1540,8 +1568,8 @@ for (const time of [0.5, 1.5, 2, 2.5, 3]) {
     player.seekTo(time);
     console.log(`${style.opacity} ${style.visibility}`);
 }
-player.terminal.rows = 12;
-player.annotationLayer.layout();
+viewport.width = 400;
+window.listeners.resize();
 console.log(style.background);
 "#;
         let lines = run_node(&recording_with_highlights(&list), epilogue);
@@ -1553,10 +1581,102 @@ console.log(style.background);
                 "1 visible",
                 "0.5 visible",
                 "0 hidden",
-                "linear-gradient(rgba(0, 0, 0, 0.6) 200px, transparent 200px, \
-                 transparent 440px, rgba(0, 0, 0, 0.6) 440px)",
+                "linear-gradient(rgba(0, 0, 0, 0.6) 50px, transparent 50px, \
+                 transparent 110px, rgba(0, 0, 0, 0.6) 110px)",
             ]
         );
+    }
+
+    #[test]
+    fn an_annotated_page_keeps_the_size_of_the_recording_under_node() {
+        // The page has room for 136 columns and 31 rows.
+        let epilogue = r#"
+const size = () => `${player.terminal.cols} ${player.terminal.rows} ${player.terminal.options.fontSize}`;
+console.log(size());
+window.listeners.resize();
+console.log(size());
+"#;
+        let lines = run_node(&recording_with_annotations(), epilogue);
+        assert_eq!(lines, vec!["80 24 14", "80 24 14"]);
+    }
+
+    #[test]
+    fn a_recording_that_is_wider_than_the_page_gets_a_smaller_font_under_node() {
+        // An overlay text, a text above the terminal, and a box.
+        let notes: Vec<serde_json::Value> =
+            serde_json::from_str(ANNOTATIONS_JSON).expect("valid json");
+        let highlights: Vec<serde_json::Value> =
+            serde_json::from_str(HIGHLIGHTS_JSON).expect("valid json");
+        let list = serde_json::json!([notes[0], notes[1], highlights[1]]).to_string();
+        let epilogue = r#"
+const host = document.getElementById('terminal');
+const [box, text] = host.children[0].children;
+const [bandText] = host.parentNode.children[0].children;
+for (const width of [400, 1360]) {
+    viewport.width = width;
+    window.listeners.resize();
+    const screen = player.terminal.element.querySelector('.xterm-screen');
+    console.log(JSON.stringify({
+        grid: [player.terminal.cols, player.terminal.rows],
+        font: player.terminal.options.fontSize,
+        cell: [screen.offsetWidth / player.terminal.cols, screen.offsetHeight / player.terminal.rows],
+        text: [text.style.left, text.style.top, text.style.fontSize],
+        bandFont: bandText.style.fontSize,
+        box: [box.style.left, box.style.top, box.style.width, box.style.height],
+    }));
+}
+"#;
+        let seen: Vec<serde_json::Value> = run_node(&recording_with_highlights(&list), epilogue)
+            .iter()
+            .map(|line| serde_json::from_str(line).expect("json line"))
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                serde_json::json!({
+                    "grid": [80, 24], "font": 7, "cell": [5, 10],
+                    "text": ["50px", "20px", "7px"], "bandFont": "14px",
+                    "box": ["18px", "18px", "139px", "54px"],
+                }),
+                serde_json::json!({
+                    "grid": [80, 24], "font": 14, "cell": [10, 20],
+                    "text": ["100px", "40px", "14px"], "bandFont": "28px",
+                    "box": ["38px", "38px", "274px", "104px"],
+                }),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_overlay_and_each_band_have_the_width_of_the_screen_under_node() {
+        let epilogue = r#"
+const host = document.getElementById('terminal');
+const [above, , below] = host.parentNode.children;
+const widths = () => [above, host.children[0], below].map((e) => e.style.width).join(' ');
+console.log(widths());
+viewport.width = 400;
+window.listeners.resize();
+console.log(widths());
+"#;
+        let lines = run_node(&recording_with_annotations(), epilogue);
+        assert_eq!(lines, vec!["800px 800px 800px", "400px 400px 400px"]);
+    }
+
+    /// The declarations of the last CSS rule of `selector` in the styles of `page`.
+    fn css_rule<'a>(page: &'a str, selector: &str) -> &'a str {
+        let (styles, _) = page.split_once("</style>").expect("the page has styles");
+        let (_, after) = styles
+            .rsplit_once(&format!("{selector} {{"))
+            .expect("the selector has a rule");
+        let (declarations, _) = after.split_once('}').expect("the rule ends");
+        declarations
+    }
+
+    #[test]
+    fn the_box_of_an_annotated_terminal_gets_the_height_of_the_recording() {
+        let html = page(&recording_with_annotations(), false);
+        let rule = css_rule(&html, "#terminal");
+        assert!(rule.contains("height: auto;"), "{rule}");
     }
 
     #[test]
