@@ -1691,6 +1691,24 @@ for (const width of [400, 1360]) {
     }
 
     #[test]
+    fn the_font_gets_smaller_until_the_recording_fits_under_node() {
+        // A browser can round the width of a cell to a whole pixel. The first
+        // estimate for 460 px is then too large: 8.5 gives a cell of 7 px. A page
+        // with no room gets the smallest font.
+        let epilogue = r#"
+const exact = cellSize;
+cellSize = (options) => ({ ...exact(options), width: Math.ceil(exact(options).width) });
+for (const width of [460, 0]) {
+    viewport.width = width;
+    window.listeners.resize();
+    console.log(`${player.terminal.cols} ${player.terminal.options.fontSize}`);
+}
+"#;
+        let lines = run_node(&recording_with_annotations(), epilogue);
+        assert_eq!(lines, vec!["80 7", "80 0.5"]);
+    }
+
+    #[test]
     fn the_overlay_and_each_band_have_the_width_of_the_screen_under_node() {
         let epilogue = r#"
 const host = document.getElementById('terminal');
