@@ -121,6 +121,7 @@ impl RecordingSession {
             env: std::collections::HashMap::new(),
             chapters: Vec::new(),
             annotations: Vec::new(),
+            zooms: Vec::new(),
             events: Vec::new(),
         };
 

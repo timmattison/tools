@@ -43,6 +43,7 @@ fn recording(events: Vec<Event>) -> Recording {
         events,
         chapters: Vec::new(),
         annotations: Vec::new(),
+        zooms: Vec::new(),
     }
 }
 

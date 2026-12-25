@@ -76,6 +76,13 @@ pub async fn export_video(
                      in the video. `beta export web` shows them."
                 ));
             }
+            let zooms = recording.zooms.len();
+            if zooms > 0 {
+                progress.message(&format!(
+                    "A video does not show the zooms: the {zooms} zoom(s) are not in the video. \
+                     `beta export web` shows them."
+                ));
+            }
             progress.message("Generating and encoding video...");
             progress.message(&format!(
                 "Resolution: {}x{}",

@@ -116,12 +116,17 @@ const HTML_TEMPLATE: &str = r#"<!DOCTYPE html>
             border-radius: 3px;
             font-family: inherit;
         }
-        {%- if annotations %}
+        {%- if fixed_grid %}
         /* The box of the terminal gets the height of the recording. */
         #terminal {
             position: relative;
             height: auto;
+            {%- if zooms %}
+            transform-origin: 0 0;
+            {%- endif %}
         }
+        {%- endif %}
+        {%- if annotations %}
         .annotation-band {
             position: relative;
             z-index: 4;
@@ -170,6 +175,26 @@ const HTML_TEMPLATE: &str = r#"<!DOCTYPE html>
         .highlight-arrow {
             clip-path: polygon(0 35%, 60% 35%, 60% 0, 100% 50%, 60% 100%, 60% 65%, 0 65%);
             transform-origin: 100% 50%;
+        }
+        {%- endif %}
+        {%- if zooms %}
+        /* A transform makes the scroll area of the page larger, also where the
+           `clip-path` of the terminal hides it. */
+        .terminal-container {
+            overflow: clip;
+        }
+        /* The dim of the zooms is under the highlights. */
+        .zoom-overlay {
+            position: absolute;
+            inset: 0;
+            z-index: 2;
+            overflow: hidden;
+            pointer-events: none;
+        }
+        .zoom-dim {
+            position: absolute;
+            visibility: hidden;
+            opacity: 0;
         }
         {%- endif %}
     </style>
@@ -221,21 +246,23 @@ const HTML_TEMPLATE: &str = r#"<!DOCTYPE html>
             return `${minutes}:${rest.toString().padStart(2, '0')}`;
         }
 
-        {%- if annotations %}
+        {%- if fixed_grid %}
 
-        // The opacity of an annotation at a time: 0 outside its time, 1 for an
-        // instant transition, and a ramp at each end for a fade. Each ramp
-        // lasts the fade time, but at most half the duration of the
-        // annotation, thus each annotation reaches full opacity.
-        function annotationOpacity(annotation, time) {
-            const start = annotation.start;
-            const end = start + annotation.duration;
+        // Tells if `item` shows for a time: it does not start before 0, and it
+        // lasts more than 0 s.
+        function showsForATime({ start, duration }) {
+            return Number.isFinite(start) && start >= 0 && Number.isFinite(duration) && duration > 0;
+        }
+
+        // How much of an item shows at `time`: 0 outside its time, 1 inside it,
+        // and a ramp of `seconds` at each end. Each ramp lasts at most half the
+        // duration, thus each item gets to 1.
+        function rampAt({ start, duration }, seconds, time) {
+            const end = start + duration;
             if (!(time >= start && time < end)) return 0;
-            const transition = annotation.transition || {};
-            if (transition.kind !== 'fade') return 1;
-            const seconds = Math.min(transition.seconds, annotation.duration / 2);
-            if (!(seconds > 0)) return 1;
-            return Math.min(1, (time - start) / seconds, (end - time) / seconds);
+            const length = Math.min(seconds, duration / 2);
+            if (!(length > 0)) return 1;
+            return Math.min(1, (time - start) / length, (end - time) / length);
         }
 
         // A number inside [low, high]. A value that is not a finite number gives `fallback`.
@@ -246,8 +273,52 @@ const HTML_TEMPLATE: &str = r#"<!DOCTYPE html>
 
         // The step of the font size of a recording that is wider than the page.
         const FONT_STEP = 0.5;
-        // The color over each row outside a row range.
+        // The color over each row outside a row range, and over each cell outside
+        // the region of a zoom.
         const DIM_COLOR = 'rgba(0, 0, 0, 0.6)';
+
+        // The size of the screen of `terminal` in cells, and in pixels with no zoom.
+        function screenGrid(terminal) {
+            const screen = terminal.element ? terminal.element.querySelector('.xterm-screen') : null;
+            const { rows, cols: columns } = terminal;
+            const width = screen ? screen.offsetWidth : 0;
+            const height = screen ? screen.offsetHeight : 0;
+            return {
+                rows,
+                columns,
+                width,
+                height,
+                cellWidth: columns > 0 ? width / columns : 0,
+                cellHeight: rows > 0 ? height / rows : 0,
+            };
+        }
+
+        // The cells of `region` on a screen of `rows` by `columns` cells. The end
+        // row and the end column are not in the region. A row or a column outside
+        // the screen becomes the last one, and a region that ends before its start
+        // gets its first cell.
+        function regionCells(region, { rows, columns }) {
+            const rowOf = (row) => clampNumber(row, 0, Math.max(0, rows - 1), 0);
+            const columnOf = (column) => clampNumber(column, 0, Math.max(0, columns - 1), 0);
+            const firstRow = rowOf(region.first_row);
+            const firstColumn = columnOf(region.first_column);
+            return {
+                firstRow,
+                endRow: Math.max(firstRow, rowOf(region.last_row)) + 1,
+                firstColumn,
+                endColumn: Math.max(firstColumn, columnOf(region.last_column)) + 1,
+            };
+        }
+        {%- endif %}
+        {%- if annotations %}
+
+        // The opacity of an annotation at a time: a ramp at each end for a fade,
+        // and no ramp for an instant transition.
+        function annotationOpacity(annotation, time) {
+            const transition = annotation.transition || {};
+            return rampAt(annotation, transition.kind === 'fade' ? transition.seconds : 0, time);
+        }
+
         // The width of the border of a box, in pixels.
         const BOX_BORDER = 2;
         // The length of an arrow, in cell heights. An arrow is one cell height wide.
@@ -266,8 +337,6 @@ const HTML_TEMPLATE: &str = r#"<!DOCTYPE html>
         // `cellWidth` by `cellHeight` pixels. A row or a column outside the screen
         // becomes the last one.
         function highlightStyle(highlight, { rows, columns, cellWidth, cellHeight }) {
-            const rowOf = (row) => clampNumber(row, 0, Math.max(0, rows - 1), 0);
-            const columnOf = (column) => clampNumber(column, 0, Math.max(0, columns - 1), 0);
             const area = (left, top, width, height) => ({
                 left: `${left}px`,
                 top: `${top}px`,
@@ -276,8 +345,10 @@ const HTML_TEMPLATE: &str = r#"<!DOCTYPE html>
             });
             if (highlight.kind === 'arrow') {
                 const { turn, x, y } = ARROWS[highlight.direction];
-                const tipX = (columnOf(highlight.column) + x) * cellWidth;
-                const tipY = (rowOf(highlight.row) + y) * cellHeight;
+                const { row, column } = highlight;
+                const cell = regionCells({ first_row: row, first_column: column }, { rows, columns });
+                const tipX = (cell.firstColumn + x) * cellWidth;
+                const tipY = (cell.firstRow + y) * cellHeight;
                 const length = ARROW_LENGTH * cellHeight;
                 return {
                     ...area(tipX - length, tipY - cellHeight / 2, length, cellHeight),
@@ -285,9 +356,9 @@ const HTML_TEMPLATE: &str = r#"<!DOCTYPE html>
                     transform: `rotate(${turn}deg)`,
                 };
             }
-            const firstRow = rowOf(highlight.first_row);
-            const top = firstRow * cellHeight;
-            const bottom = (Math.max(firstRow, rowOf(highlight.last_row)) + 1) * cellHeight;
+            const cells = regionCells(highlight, { rows, columns });
+            const top = cells.firstRow * cellHeight;
+            const bottom = cells.endRow * cellHeight;
             if (highlight.kind === 'rows') {
                 const stops = [
                     `${DIM_COLOR} ${top}px`,
@@ -300,9 +371,8 @@ const HTML_TEMPLATE: &str = r#"<!DOCTYPE html>
                     background: `linear-gradient(${stops.join(', ')})`,
                 };
             }
-            const firstColumn = columnOf(highlight.first_column);
-            const left = firstColumn * cellWidth;
-            const right = (Math.max(firstColumn, columnOf(highlight.last_column)) + 1) * cellWidth;
+            const left = cells.firstColumn * cellWidth;
+            const right = cells.endColumn * cellWidth;
             return {
                 ...area(
                     left - BOX_BORDER,
@@ -340,8 +410,7 @@ const HTML_TEMPLATE: &str = r#"<!DOCTYPE html>
                 const list = Array.isArray(annotations) ? [...annotations] : [];
                 list.sort((one, other) => layerOf(one) - layerOf(other));
                 for (const annotation of list) {
-                    if (!(Number.isFinite(annotation.start) && annotation.start >= 0)) continue;
-                    if (!(Number.isFinite(annotation.duration) && annotation.duration > 0)) continue;
+                    if (!showsForATime(annotation)) continue;
                     const highlight = annotation.highlight;
                     if (!highlight && typeof annotation.text !== 'string') continue;
                     const style = annotation.style || {};
@@ -404,12 +473,9 @@ const HTML_TEMPLATE: &str = r#"<!DOCTYPE html>
             // and column of the screen, and each highlight over its region.
             layout() {
                 const terminal = this.terminal;
-                const screen = terminal.element ? terminal.element.querySelector('.xterm-screen') : null;
-                const cellWidth = screen && terminal.cols > 0 ? screen.offsetWidth / terminal.cols : 0;
-                const cellHeight = screen && terminal.rows > 0 ? screen.offsetHeight / terminal.rows : 0;
-                const grid = { rows: terminal.rows, columns: terminal.cols, cellWidth, cellHeight };
+                const grid = screenGrid(terminal);
                 for (const area of this.areas) {
-                    area.style.width = `${screen ? screen.offsetWidth : 0}px`;
+                    area.style.width = `${grid.width}px`;
                 }
                 for (const item of this.items) {
                     const highlight = item.annotation.highlight;
@@ -422,10 +488,10 @@ const HTML_TEMPLATE: &str = r#"<!DOCTYPE html>
                         Object.assign(item.element.style, highlightStyle(highlight, grid));
                         continue;
                     }
-                    const row = clampNumber(item.position.row, 0, Math.max(0, terminal.rows - 1), 0);
-                    const column = clampNumber(item.position.column, 0, Math.max(0, terminal.cols - 1), 0);
-                    item.element.style.left = `${column * cellWidth}px`;
-                    item.element.style.top = `${row * cellHeight}px`;
+                    const { row, column } = item.position;
+                    const cell = regionCells({ first_row: row, first_column: column }, grid);
+                    item.element.style.left = `${cell.firstColumn * grid.cellWidth}px`;
+                    item.element.style.top = `${cell.firstRow * grid.cellHeight}px`;
                 }
             }
 
@@ -436,6 +502,112 @@ const HTML_TEMPLATE: &str = r#"<!DOCTYPE html>
                     item.element.style.opacity = String(opacity);
                     item.element.style.visibility = opacity > 0 ? 'visible' : 'hidden';
                 }
+            }
+        }
+        {%- endif %}
+        {%- if zooms %}
+
+        // The largest level of a zoom.
+        const MAX_ZOOM_LEVEL = 8;
+
+        // How far the view is on its way into the region of `zoom` at `time`, from
+        // 0 to 1. It starts slowly and stops slowly.
+        function zoomProgress(zoom, time) {
+            const part = rampAt(zoom, zoom.transition_duration, time);
+            return part * part * (3 - 2 * part);
+        }
+
+        // The view of `zoom` at its full level: the scale of the screen, and its
+        // move in pixels. The center of the region goes to the center of the view,
+        // but the view never shows a place outside the screen. The scale is the
+        // level, or less for a region that does not fit into the view at the level.
+        function zoomTarget(zoom, cells, { rows, columns, width, height, cellWidth, cellHeight }) {
+            const { firstRow, endRow, firstColumn, endColumn } = cells;
+            const scale = Math.min(
+                clampNumber(zoom.level, 1, MAX_ZOOM_LEVEL, 1),
+                columns / (endColumn - firstColumn),
+                rows / (endRow - firstRow),
+            );
+            const move = (size, center) =>
+                Math.min(0, Math.max(size * (1 - scale), size / 2 - scale * center));
+            return {
+                scale,
+                x: move(width, (firstColumn + endColumn) / 2 * cellWidth),
+                y: move(height, (firstRow + endRow) / 2 * cellHeight),
+            };
+        }
+
+        // The zooms of the recording. A transform of the terminal moves the view,
+        // and the layers over the terminal are its children, thus they move too.
+        // One more layer dims the cells outside the region of each zoom.
+        class ZoomLayer {
+            constructor(terminal, zooms, duration) {
+                this.terminal = terminal;
+                this.host = document.getElementById('terminal');
+                this.overlay = document.createElement('div');
+                this.overlay.className = 'zoom-overlay';
+                this.host.appendChild(this.overlay);
+                this.end = 0;
+                const list = (Array.isArray(zooms) ? zooms : []).filter(showsForATime);
+                // The latest start is first. Of two zooms with one start, the last
+                // one of the file is first.
+                list.sort((one, other) => one.start - other.start).reverse();
+                this.items = list.map((zoom) => {
+                    const element = document.createElement('div');
+                    element.className = 'zoom-dim';
+                    this.overlay.appendChild(element);
+                    this.end = Math.max(this.end, Math.min(zoom.start + zoom.duration, duration));
+                    return { zoom, element, target: null };
+                });
+                this.layout();
+            }
+
+            // Put the dim of each zoom around its region, and compute its view.
+            layout() {
+                this.grid = screenGrid(this.terminal);
+                const { width, height, cellWidth, cellHeight } = this.grid;
+                this.overlay.style.width = `${width}px`;
+                for (const item of this.items) {
+                    const cells = regionCells(item.zoom.region || {}, this.grid);
+                    item.target = zoomTarget(item.zoom, cells, this.grid);
+                    // The shadow goes around the region, and it covers the screen from
+                    // each place on it.
+                    Object.assign(item.element.style, {
+                        left: `${cells.firstColumn * cellWidth}px`,
+                        top: `${cells.firstRow * cellHeight}px`,
+                        width: `${(cells.endColumn - cells.firstColumn) * cellWidth}px`,
+                        height: `${(cells.endRow - cells.firstRow) * cellHeight}px`,
+                        boxShadow: `0 0 0 ${width + height}px ${DIM_COLOR}`,
+                    });
+                }
+            }
+
+            // Show the view at `time`. A zoom goes over each zoom that starts before
+            // it: it gets its progress, and the earlier zooms share the rest. Thus
+            // the view goes from one region to the next one with no jump.
+            draw(time) {
+                let [x, y, scale, rest] = [0, 0, 1, 1];
+                for (const { zoom, element, target } of this.items) {
+                    const weight = rest * zoomProgress(zoom, time);
+                    rest -= weight;
+                    x += weight * target.x;
+                    y += weight * target.y;
+                    scale += weight * (target.scale - 1);
+                    element.style.opacity = String(weight);
+                    element.style.visibility = weight > 0 ? 'visible' : 'hidden';
+                }
+                const { style } = this.host;
+                if (!(scale > 1)) {
+                    style.transform = 'none';
+                    style.clipPath = 'none';
+                    return;
+                }
+                style.transform = `translate(${x}px, ${y}px) scale(${scale})`;
+                // The clip is in the coordinates before the transform.
+                const [left, right] = [0, this.grid.width].map((edge) => `${(edge - x) / scale}px`);
+                const [top, bottom] = [0, this.grid.height].map((edge) => `${(edge - y) / scale}px`);
+                style.clipPath =
+                    `polygon(${left} ${top}, ${right} ${top}, ${right} ${bottom}, ${left} ${bottom})`;
             }
         }
         {%- endif %}
@@ -489,7 +661,7 @@ const HTML_TEMPLATE: &str = r#"<!DOCTYPE html>
                 
                 // Open terminal in the DOM
                 this.terminal.open(document.getElementById('terminal'));
-                {%- if annotations %}
+                {%- if fixed_grid %}
                 this.fontSize = this.terminal.options.fontSize;
                 this.fitFont();
                 {%- else %}
@@ -506,14 +678,17 @@ const HTML_TEMPLATE: &str = r#"<!DOCTYPE html>
                 {%- if annotations %}
                 this.annotationLayer = new AnnotationLayer(this.terminal, recording.annotations, recording.duration);
                 {%- endif %}
+                {%- if zooms %}
+                this.zoomLayer = new ZoomLayer(this.terminal, recording.zooms, recording.duration);
+                {%- endif %}
                 this.bindEvents();
                 this.updateDisplay();
             }
 
-            {%- if annotations %}
-            // An annotation names the cells of the recording. Thus the terminal keeps
-            // the size of the recording, and a recording that is wider than the page
-            // gets a smaller font.
+            {%- if fixed_grid %}
+            // An annotation and a zoom name the cells of the recording. Thus the
+            // terminal keeps the size of the recording, and a recording that is wider
+            // than the page gets a smaller font.
             fitFont() {
                 const { terminal, fitAddon } = this;
                 terminal.options.fontSize = this.fontSize;
@@ -580,11 +755,17 @@ const HTML_TEMPLATE: &str = r#"<!DOCTYPE html>
                 
                 // Handle window resize
                 window.addEventListener('resize', () => {
-                    {%- if annotations %}
+                    {%- if fixed_grid %}
                     this.fitFont();
-                    this.annotationLayer.layout();
                     {%- else %}
                     this.fitAddon.fit();
+                    {%- endif %}
+                    {%- if annotations %}
+                    this.annotationLayer.layout();
+                    {%- endif %}
+                    {%- if zooms %}
+                    this.zoomLayer.layout();
+                    this.zoomLayer.draw(this.getCurrentTime());
                     {%- endif %}
                 });
             }
@@ -695,6 +876,9 @@ const HTML_TEMPLATE: &str = r#"<!DOCTYPE html>
                 if (this.currentEventIndex >= this.events.length
                     {%- if annotations %}
                     && currentTime >= this.annotationLayer.end
+                    {%- endif %}
+                    {%- if zooms %}
+                    && currentTime >= this.zoomLayer.end
                     {%- endif %}) {
                     this.pause();
                     return;
@@ -711,6 +895,9 @@ const HTML_TEMPLATE: &str = r#"<!DOCTYPE html>
                 this.currentTimeDisplay.textContent = formatTime(currentTime);
                 {%- if annotations %}
                 this.annotationLayer.draw(currentTime);
+                {%- endif %}
+                {%- if zooms %}
+                this.zoomLayer.draw(currentTime);
                 {%- endif %}
             }
         }
@@ -775,6 +962,9 @@ fn render_page(recording: &Recording, theme: &str, compress: bool) -> Result<Str
     env.add_template(TEMPLATE_NAME, HTML_TEMPLATE)?;
     let template = env.get_template(TEMPLATE_NAME)?;
 
+    let has_annotations = !recording.annotations.is_empty();
+    let has_zooms = !recording.zooms.is_empty();
+
     // Render HTML
     template
         .render(context! {
@@ -783,7 +973,11 @@ fn render_page(recording: &Recording, theme: &str, compress: bool) -> Result<Str
             duration_formatted => duration_formatted,
             events_count => recording.events.len(),
             recording_data => recording_data,
-            annotations => !recording.annotations.is_empty(),
+            annotations => has_annotations,
+            zooms => has_zooms,
+            // An annotation and a zoom name cells, thus the terminal keeps the
+            // columns and the rows of the recording.
+            fixed_grid => has_annotations || has_zooms,
             theme => theme_colors,
         })
         .context("Failed to render the page")
@@ -1051,6 +1245,7 @@ console.log(String(player.pausedAt));
             events: Vec::new(),
             chapters,
             annotations: Vec::new(),
+            zooms: Vec::new(),
         }
     }
 
@@ -2052,8 +2247,14 @@ const numbers = (text) => (String(text).match(/-?\d+(\.\d+)?(e-?\d+)?/g) || []).
     fn a_page_of_a_recording_with_no_zoom_holds_no_zoom_code() {
         for recording in [recording(Vec::new()), recording_with_annotations()] {
             let html = page(&recording, false);
-            assert!(!html.to_lowercase().contains("zoom"));
-            assert!(!html.contains("overflow: clip"));
+            for code in [
+                "ZoomLayer",
+                "zoomProgress",
+                "zoom-overlay",
+                "overflow: clip",
+            ] {
+                assert!(!html.contains(code), "{code}");
+            }
         }
     }
 
@@ -2173,8 +2374,8 @@ console.log(`${host.style.transform} | ${dims().map((dim) => dim.style.opacity).
             ),
             (
                 "a region that is too wide for the level gets the scale that fits it",
-                serde_json::json!({"level": 8.0, "region": region(6, 11, 0, 63)}),
-                "translate(0px, -75px) scale(1.25) | 1",
+                serde_json::json!({"level": 8.0, "region": region(10, 15, 0, 63)}),
+                "translate(0px, -85px) scale(1.25) | 1",
             ),
             (
                 "a region that is too high for the level gets the scale that fits it",
