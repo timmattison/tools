@@ -212,7 +212,7 @@ impl Simulator {
         // Detached, so the real branch ref is never moved. The separator that
         // keeps a dash-leading branch name from being read as an option lives
         // in `Scratch::check_out_detached`, along with the account of what it
-        // costs when it is missing. Pinned by `tests/simulation.rs`.
+        // costs when it is missing. Pinned by `tests/integration/simulation.rs`.
         scratch.check_out_detached(branch.as_str())?;
 
         let cost = scratch

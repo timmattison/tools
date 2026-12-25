@@ -164,8 +164,8 @@ broken, since both report green forever.
 [`MUTATIONS.md`](../gitscratch/MUTATIONS.md) is where that evidence
 lives, guard by guard, alongside the failure output captured at the time.
 
-`grist` keeps a `tests/safety.rs` of its own for the part `gitscratch` cannot
-see: that a full simulation, composed the way `grist` composes it —
+`grist` keeps a `tests/integration/safety.rs` of its own for the part
+`gitscratch` cannot see: that a full simulation, composed the way `grist` composes it —
 `check_out_detached` → `replay_rebase` → `squash_into`, once per branch of every
 ordering — leaves every real branch ref where it found it. The composition is
 `grist`'s, and so is the detach it depends on, even though the harness now spells

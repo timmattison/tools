@@ -193,7 +193,7 @@ fn refuses_an_empty_branch_list_rather_than_ranking_nothing() {
 /// Somewhere outside every repository there is nothing to simulate, and that has
 /// to be settled when the `Simulator` is built rather than when it first runs.
 ///
-/// `tests/cli.rs` pins what a user sees — the refusal reaching stderr before any
+/// `cli.rs` pins what a user sees — the refusal reaching stderr before any
 /// run is announced. This pins the structural reason it can: the constructor
 /// carries `gitscratch`'s pre-flight, so a `Simulator` that exists is one with
 /// somewhere to run, and no caller can be holding one that was never going to
