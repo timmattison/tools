@@ -69,14 +69,6 @@ pub struct AllowedPackage {
 }
 
 impl AllowedPackage {
-    /// An entry that issue #967 removes.
-    const fn issue_967(package: &'static str) -> Self {
-        Self {
-            package,
-            reason: "issue #967 moves its tests into one target",
-        }
-    }
-
     /// An entry that issue #971 removes.
     const fn issue_971(package: &'static str) -> Self {
         Self {
@@ -88,7 +80,6 @@ impl AllowedPackage {
 
 /// The packages of this workspace that can have more than one test target.
 pub const ALLOWED_SPLIT_TESTS: &[AllowedPackage] = &[
-    AllowedPackage::issue_967("thermal-watch"),
     AllowedPackage::issue_971("bm"),
     AllowedPackage::issue_971("childenv"),
     AllowedPackage::issue_971("claude-transcript"),
