@@ -5,6 +5,11 @@ edition.workspace = true
 license = "MIT"
 description = "Runs the max of all CPU load requests on the machine, not their sum"
 
+[[bin]]
+name = "lg"
+path = "src/main.rs"
+test = false
+
 [dependencies]
 buildinfo.workspace = true
 childenv.workspace = true

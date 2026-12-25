@@ -8,6 +8,7 @@ license = "MIT"
 [[bin]]
 name = "chf"
 path = "src/main.rs"
+test = false
 
 [dependencies]
 altscreen = { workspace = true, features = ["ratatui"] }

@@ -597,11 +597,12 @@ constructor or states an exemption at its site. It does not prove three things:
 
 - `clippy.toml` `disallowed-methods` — a raw `Command::new`,
   `tokio::process::Command::new` or `CommandBuilder::new` fails the build
-- `src/repo-guards/tests/pre_commit_hook.rs` — no cargo command of the hook, of
-  the `scripts/rust-checks.sh` that the hook starts, or of `test.sh`, and no
-  `claude` command of the `scripts/plugin-checks.sh` that the hook starts, sees
-  a `GIT_` variable, under a fake program that writes its environment to a file.
-  A real `git push` proves the same for each cargo command of `.husky/pre-push`
+- `src/repo-guards/tests/integration/pre_commit_hook.rs` — no cargo command of
+  the hook, of the `scripts/rust-checks.sh` that the hook starts, or of
+  `test.sh`, and no `claude` command of the `scripts/plugin-checks.sh` that the
+  hook starts, sees a `GIT_` variable, under a fake program that writes its
+  environment to a file. A real `git push` proves the same for each cargo
+  command of `.husky/pre-push`
 - `repo_guards::git_env_sweep` (`src/repo-guards/src/git_env_sweep.rs`) — no
   file cargo compiles removes a `GIT_`-prefixed variable by name. Its companion
   test asks `cargo metadata` whether the read set holds every target root cargo
@@ -760,8 +761,9 @@ nothing is reported, so a stale entry fails too. The list holds eight entries:
   "The Ban" fail the build
 - `repo_guards::alternate_screen` (`src/repo-guards/src/alternate_screen.rs`) —
   no file cargo compiles names a listed identifier or holds an entry sequence,
-  other than the exempt ones. `src/repo-guards/tests/alternate_screen.rs` holds
-  one fixture for each syntactic form, and one test that audits this workspace
+  other than the exempt ones.
+  `src/repo-guards/tests/integration/alternate_screen.rs` holds one fixture for
+  each syntactic form, and one test that audits this workspace
 
 ### Tools Currently Using altscreen
 
@@ -884,13 +886,14 @@ that finds no owner proves nothing.
 
 - `clippy.toml` `disallowed-types` and `disallowed-methods` — a use of
   `arboard::Clipboard` outside `sysclip` fails the build.
-  `src/repo-guards/tests/arboard_ban.rs` runs clippy on a fixture of each form
-  and reads the real `clippy.toml`.
+  `src/repo-guards/tests/integration/arboard_ban.rs` runs clippy on a fixture of
+  each form and reads the real `clippy.toml`.
 - `repo_guards::dependency_wall::CLIPBOARD`
   (`src/repo-guards/src/dependency_wall.rs`) — no workspace member other than
   `sysclip` depends on `arboard`.
-  `src/repo-guards/tests/dependency_wall.rs` holds one fixture for each kind of
-  dependency and one for the rename, and one test that audits this workspace.
+  `src/repo-guards/tests/integration/dependency_wall.rs` holds one fixture for
+  each kind of dependency and one for the rename, and one test that audits this
+  workspace.
 
 ### Crates Currently Using sysclip
 
@@ -962,8 +965,9 @@ A test gives a fake `ffmpeg` in `Settings::ffmpeg`, thus it does not change the
 - `repo_guards::dependency_wall::VIDEO_FRAME`
   (`src/repo-guards/src/dependency_wall.rs`) — no workspace member other than
   `termvideo` depends on `ab_glyph` or on `imageproc`.
-  `src/repo-guards/tests/dependency_wall.rs` holds one fixture for each kind of
-  dependency on each package, and one test that audits this workspace.
+  `src/repo-guards/tests/integration/dependency_wall.rs` holds one fixture for
+  each kind of dependency on each package, and one test that audits this
+  workspace.
 
 ### Tools Currently Using termvideo
 
@@ -1130,9 +1134,9 @@ states its exemption in the same way.
 
 - `clippy.toml` `disallowed-methods` — a direct registration outside
   `stopsignals` fails the build, and a raw call of `stopsignals::iterator` fails
-  too. `src/repo-guards/tests/stop_signal_ban.rs` runs clippy on a fixture of
-  each banned function and of each syntactic form, and it reads the real
-  `clippy.toml`.
+  too. `src/repo-guards/tests/integration/stop_signal_ban.rs` runs clippy on a
+  fixture of each banned function and of each syntactic form, and it reads the
+  real `clippy.toml`.
 - `repo_guards::clippy_superset` — a crate with a `clippy.toml` of its own, such
   as `ufa`, repeats each entry of the ban. Clippy reads only the nearest file.
 
@@ -1254,8 +1258,9 @@ code.
 ### Guards Enforcing This
 
 - `repo_guards::wait_bounds` (`src/repo-guards/src/wait_bounds.rs`) — no wait of
-  a test has a time limit below 60 s. `src/repo-guards/tests/wait_bounds.rs`
-  holds one fixture for each form, and one test that audits this workspace.
+  a test has a time limit below 60 s.
+  `src/repo-guards/tests/integration/wait_bounds.rs` holds one fixture for each
+  form, and one test that audits this workspace.
 
 ### Crates Currently Using testwait
 
@@ -1300,8 +1305,8 @@ the cost of the release stamp.
 
 The build script of `buildinfo` reads the profile from `PROFILE`, which cargo
 sets to `release` for the release profile and for each profile that inherits
-from it. `src/repo-guards/tests/build_scripts.rs` builds both stamps in a
-fixture repository.
+from it. `src/repo-guards/tests/integration/build_scripts.rs` builds both stamps
+in a fixture repository.
 
 A test that reads a version line accepts `dev` as the hash, and it never
 compares the line with the commit of the checkout.
@@ -1382,7 +1387,7 @@ So `#![deny(unsafe_code)]` in `src/main.rs` does nothing for `tests/`, `benches/
 
 A build script is the easiest one to forget, because nothing about it looks like a target. It is one: with `[lints.rust] unsafe_code = "deny"` in the manifest, an unsafe block in `build.rs` fails the build; move that lint to `#![deny(unsafe_code)]` in `src/lib.rs` and the same `build.rs` compiles clean. So `build.rs` must state a position like every other root — but a lint *it* raises never binds its siblings, since nothing links a build script into the crate.
 
-This is not hypothetical. `cwt`'s integration tests silently lost `unsafe_code` and `clippy::pedantic` when its manifest `[lints]` table was converted to a crate-root attribute. Nothing warned; the lints simply stopped applying there. `src/cwt/tests/main-worktree.rs` now repeats them:
+This is not hypothetical. `cwt`'s integration tests silently lost `unsafe_code` and `clippy::pedantic` when its manifest `[lints]` table was converted to a crate-root attribute. Nothing warned; the lints simply stopped applying there. The root of those tests, `src/cwt/tests/integration/main.rs`, now repeats them:
 
 ```rust
 #![deny(unsafe_code)]
@@ -1437,10 +1442,107 @@ cargo build --config 'profile.dev.package.<name>.debug="full"'
   profile with no `debug` setting fails too, because cargo then gives full
   debug info. The guard does not read a cargo config file, an environment
   variable, or a custom profile.
-- `src/repo-guards/tests/dev_profile.rs` also holds the lower limit. It builds
-  a small fixture with the `[profile]` section of the root manifest, and the
-  backtrace of a panic must give the file and the line in a dependency and in a
-  workspace crate. Thus `debug = 0` fails.
+- `src/repo-guards/tests/integration/dev_profile.rs` also holds the lower limit.
+  It builds a small fixture with the `[profile]` section of the root manifest,
+  and the backtrace of a panic must give the file and the line in a dependency
+  and in a workspace crate. Thus `debug = 0` fails.
+
+## Test Targets
+
+A package **must** have at most one integration test target, and each of its
+test files **must** be in the module tree of that target. A `[[bin]]` whose
+module tree holds no test **must** set `test = false`.
+
+### Why
+
+Cargo links one binary for each file in `tests/`, and each of these binaries
+holds a copy of each dependency. Cargo also links an empty test harness for each
+binary with no test. No build cache decreases the bytes of a link, because each
+output is unique. On 2026-12-23, this workspace had 282 test targets in 125
+packages, and this repository wrote 110 GB to the disk of one build host in 142
+minutes (issue #967).
+
+Issue #967 moved the tests of ten packages. For a build of the tests of these
+packages, the change decreased the target directory from 3.69 GB to 1.82 GB, and
+the executables above 5 MB from 2.95 GB to 1.08 GB.
+
+### Usage
+
+- **Before you add a test file, look for the test target of the package** in
+  `src/<crate>/tests/`. The place of the new file depends on that target:
+  - **No target, or `tests/integration/main.rs`:** put the file in
+    `tests/integration/`, and add its `mod` line to `main.rs`.
+  - **A `main.rs` in a different directory**, for example `tests/cli/main.rs` of
+    `beta`: put the file beside that `main.rs`, and add its `mod` line there.
+  - **One file**, for example `tests/cli.rs` of `cctop`: in the same change, move
+    that file into `tests/integration/` too. Then give each of the two files a
+    `mod` line in a new `main.rs`.
+- **Use snake_case for the name of a test file**, because a `mod` line needs it.
+- **Never omit the `mod` line.** Cargo gives no warning for a file with no `mod`
+  line, and the tests of that file never run.
+- **Share helpers in a module**, for example `mod support;`, and use them as
+  `crate::support::…`. One binary uses all of them, so no helper needs a
+  `dead_code` allowance.
+- **Put a crate-root lint attribute in `main.rs`**, one time for all of the test
+  files.
+- **To run the tests of one file**, give its module as the filter:
+  `cargo test -p <crate> --test integration <module>::`. If the target has a
+  different name, give that name to `--test`, for example `cli` for
+  `tests/cli/main.rs`.
+- **When you add the first test to a binary, remove `test = false`.** That
+  setting turns off each test of the binary with no warning.
+
+### The Trap: One Process
+
+The test files of a package were separate processes before. Now all of their
+tests run as threads of one process. A test that changes or fills a part of the
+process changes its neighbors: an environment variable, the current directory,
+the global `rayon` pool, a registry in a `static`, or the table of open files.
+
+Run such a test in a process of its own. `gitscratch::testing::run_child_half`
+starts the test binary again on that one test, and the child calls `child_ran`
+at its end:
+
+```rust
+#[test]
+fn it_drops_each_lock_of_the_process() {
+    if std::env::var_os(CHILD_MARKER).is_some() {
+        assert_each_lock_is_dropped();
+        child_ran();
+        return;
+    }
+    let outcome = run_child_half("locks::it_drops_each_lock_of_the_process", |child| {
+        child.env(CHILD_MARKER, "1");
+    });
+    if let Err(report) = outcome {
+        panic!("{report}");
+    }
+}
+```
+
+The first argument is the full path of the test, with its module. If the path
+matches no test, `run_child_half` gives an error. Never use `--test-threads=1`
+as the repair.
+
+### Guards Enforcing This
+
+- `repo_guards::test_targets` (`src/repo-guards/src/test_targets.rs`) — a second
+  test target fails, and so does a file beside the `main.rs` of a test target
+  that no `mod` line names. An empty harness fails, and so does `test = false`
+  on a binary that holds a test. The guard reads the targets from
+  `cargo metadata`, and it reads the module tree through the crate `modtree`, as
+  `workit audit` does.
+- `ALLOWED_SPLIT_TESTS` in that file names each package that still has more than
+  one test target, with the issue that moves its tests. An entry whose package
+  has one target fails too. Never add an entry for a new package.
+
+### What the Guard Does Not Prove
+
+- It does not read the harness of a library. A library with no test also gets
+  an empty harness.
+- It does not evaluate a `cfg`. A test for one platform keeps the harness on
+  each platform.
+- It does not find a test that changes its process.
 
 ## Build Cache
 
@@ -1487,9 +1589,10 @@ It does not include `CARGO_MANIFEST_DIR`.
   each entry has a build script, and each entry has its record in
   `docs/build-cache.md`. The guard reads `cargo metadata`, so a script with a
   different file name is found too. It does not read the output of a script.
-- `src/repo-guards/tests/build_scripts.rs` also builds `buildinfo` in a fixture
-  repository, at two commits and in two checkouts. The output of the build script
-  must be the same in a dev build, and a release build must name the commit.
+- `src/repo-guards/tests/integration/build_scripts.rs` also builds `buildinfo`
+  in a fixture repository, at two commits and in two checkouts. The output of
+  the build script must be the same in a dev build, and a release build must
+  name the commit.
 - `repo_guards::bundled_c` (`src/repo-guards/src/bundled_c.rs`) — each crate of
   `BUNDLED_C_CRATES` has `debug = false` of its own in the root `Cargo.toml`, and
   each entry is in `Cargo.lock`. The guard cannot find a crate that belongs in
@@ -1573,23 +1676,23 @@ line break fail the same check as a nested list.
 
 The index is Markdown, thus a commit that changes only `README.md` runs no
 Rust gate. The index block of `.husky/pre-commit` therefore runs
-`cargo test -p repo-guards --test tool_index_coverage` for each staged change
-of `README.md` or of a `src/<crate>/README.md`: an edit, a deletion, or a
-rename. The guard refuses an entry whose README is gone, so a commit that only
-deletes that file must run the guard too.
+`cargo test -p repo-guards --test integration tool_index_coverage::` for each
+staged change of `README.md` or of a `src/<crate>/README.md`: an edit, a
+deletion, or a rename. The guard refuses an entry whose README is gone, so a
+commit that only deletes that file must run the guard too.
 
 ### Guards Enforcing This
 
 - `repo_guards::tool_index` (`src/repo-guards/src/tool_index.rs`) — every binary
   cargo builds has one line in `README.md` that obeys the rule above.
-  `src/repo-guards/tests/tool_index_coverage.rs` holds one mutation fixture for
-  each refused form. Its companion test asks `cargo metadata` whether the
-  guard's set of binaries is the set cargo actually builds, so a binary the
-  guard never learned to discover shows up as a set difference instead of a
-  clean report
-- `src/repo-guards/tests/pre_commit_hook.rs` — an edit, a deletion, and a
-  rename of `README.md` or of a crate README each run the index block of the
-  hook
+  `src/repo-guards/tests/integration/tool_index_coverage.rs` holds one mutation
+  fixture for each refused form. Its companion test asks `cargo metadata`
+  whether the guard's set of binaries is the set cargo actually builds, so a
+  binary the guard never learned to discover shows up as a set difference
+  instead of a clean report
+- `src/repo-guards/tests/integration/pre_commit_hook.rs` — an edit, a deletion,
+  and a rename of `README.md` or of a crate README each run the index block of
+  the hook
 
 ## 1Password Access
 
@@ -1898,8 +2001,9 @@ database, and a new advisory must not fail a commit that changed no dependency.
   7-day cooldown.
 - **If no applicable fix exists, add the advisory to `.cargo/audit.toml`.** Give
   the entry its own comment, directly above it: the reason, and `Issue #N`, the
-  issue that removes the entry. `src/repo-guards/tests/audit_ignore_list.rs`
-  fails for an entry that names no issue.
+  issue that removes the entry.
+  `src/repo-guards/tests/integration/audit_ignore_list.rs` fails for an entry
+  that names no issue.
 - **Never put `--ignore` on the command line.** The hook and CI then ignore
   different advisories.
 - **Do not add `--deny warnings`.** `cargo audit` prints the unmaintained,

@@ -1487,7 +1487,7 @@ mod tests {
     /// The emoji is the width case beside them: it is one character, four bytes
     /// and two terminal columns, so a renderer measuring either of the first two
     /// numbers moves the count column of every row. `awkward_names_repo` builds
-    /// these names in a real repository and `tests/conflicts.rs` asserts the map
+    /// these names in a real repository and `tests/integration/conflicts.rs` asserts the map
     /// they produce; this is the other end, where the map becomes text.
     #[test]
     fn a_name_that_holds_a_space_or_an_emoji_is_rendered_as_it_stands() {

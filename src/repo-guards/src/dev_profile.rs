@@ -9,7 +9,7 @@
 //! [`violations`] reads the root manifest with a TOML parser, because one
 //! setting has many spellings: a table header, a dotted key, an inline table,
 //! a number, a boolean and a name. The guard is an upper limit only. The
-//! backtrace test in `tests/dev_profile.rs` is the lower limit.
+//! backtrace test in `tests/integration/dev_profile.rs` is the lower limit.
 //!
 //! The guard does not read a cargo config file, an environment variable, or a
 //! custom profile that inherits from dev. Each of them is a correct way to

@@ -3,6 +3,11 @@ name = "jsonboard"
 version = "0.1.0"
 edition.workspace = true
 
+[[bin]]
+name = "jsonboard"
+path = "src/main.rs"
+test = false
+
 [dependencies]
 anyhow.workspace = true
 buildinfo.workspace = true

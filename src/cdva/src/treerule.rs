@@ -48,9 +48,9 @@
 //! nothing is merely slow. A needle that filters too much is a silent
 //! undercount: the file is never parsed, its test rows are never found, and the
 //! number that comes out reads exactly like a correct one. A test in
-//! `tests/treerule.rs` holds `Auto` and `Always` to the same marking over the
-//! fixture corpus and over this repository, which is what proves the sets
-//! complete.
+//! `tests/integration/treerule.rs` holds `Auto` and `Always` to the same marking
+//! over the fixture corpus and over this repository, which is what proves the
+//! sets complete.
 //!
 //! # A parse that did not hold
 //!

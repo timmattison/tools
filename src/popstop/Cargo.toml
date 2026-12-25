@@ -4,6 +4,11 @@ version = "0.1.0"
 edition.workspace = true
 description = "Keeps the default audio output device awake with an inaudible signal, so USB speakers do not pop"
 
+[[bin]]
+name = "popstop"
+path = "src/main.rs"
+test = false
+
 [dependencies]
 buildinfo.workspace = true
 childenv.workspace = true

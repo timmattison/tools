@@ -8,6 +8,11 @@ edition.workspace = true
 # what `--help` prints, where `BRANCH` is the argument the reader just typed.
 description = "Reports whether merging a branch into HEAD would conflict, and by how much"
 
+[[bin]]
+name = "grime"
+path = "src/main.rs"
+test = false
+
 [dependencies]
 anyhow.workspace = true
 buildinfo.workspace = true

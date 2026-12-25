@@ -1,4 +1,5 @@
-//! Reads the module tree of a Rust target, and says whether it holds a test.
+//! Reads the module tree of a Rust target. [`holds_test`] says whether the tree
+//! holds a test, and [`files`] gives each file of the tree.
 //!
 //! Cargo links a test harness for each binary, also for a binary with no test.
 //! `test = false` in the manifest stops that. But when a module of the binary
@@ -10,6 +11,10 @@
 //! `include!` with a string literal. It does not evaluate a `cfg`, thus a module
 //! for a different platform is part of the tree.
 //!
+//! [`files`] does the same walk to its end. Cargo gives no warning for a file
+//! that no `mod` item names, and a test in such a file never runs. A guard thus
+//! compares the files of a directory with the files of the tree.
+//!
 //! # Tokens, not the syntax tree
 //!
 //! `syn` parses each module file first, thus a file that is not Rust is an error.
@@ -18,7 +23,7 @@
 //! are thus seen, and a comment or a string stays data. An included file can
 //! hold an expression and not items, thus the walk reads it only as tokens.
 //!
-//! # The error is on the safe side
+//! # The error of `holds_test` is on the safe side
 //!
 //! An attribute whose name holds the text `test`, for example `#[gtest]`, counts
 //! as a test, also when nobody knows the attribute. A wrong "test" keeps one
@@ -42,9 +47,9 @@ use std::path::{Path, PathBuf};
 use proc_macro2::{Delimiter, Literal, TokenStream, TokenTree};
 use thiserror::Error;
 
-/// Everything that stops [`holds_test`] before it has an answer.
+/// Everything that stops [`holds_test`] or [`files`] before it has an answer.
 ///
-/// Each variant is a refusal. None of them means "no test".
+/// Each variant is a refusal. None of them means "no test", or "no more files".
 #[derive(Debug, Error)]
 pub enum Error {
     /// A file of the tree cannot be read.
@@ -85,19 +90,38 @@ pub enum Error {
 /// `include!` in a macro call can have no file, because the tokens of a macro
 /// are text that the macro can write anywhere.
 pub fn holds_test(root: &Path) -> Result<bool, Error> {
-    let mut tree = Tree {
-        files: vec![SourceFile::owner_of_its_directory(root.to_path_buf())],
-        seen: BTreeSet::new(),
-    };
-    while let Some(file) = tree.files.pop() {
-        // One file can be a module and an included file. Its child modules then
-        // lie in two directories, thus the walk reads it for each of them.
-        let key = (file.path.clone(), file.children.clone());
-        if tree.seen.insert(key) && tree.read(&file)? {
-            return Ok(true);
-        }
-    }
-    Ok(false)
+    Tree::new(root, Until::FirstTest).walk()
+}
+
+/// Each file of the module tree of the target whose root file is `root`, also
+/// `root` itself. Each path is absolute, with no symbolic link and no `..`.
+///
+/// The set does not hold a file whose name only a macro knows, for example the
+/// file of `mod $name;` or of `include!(concat!(…))`.
+///
+/// # Errors
+///
+/// Returns the errors of [`holds_test`]. A test does not stop this walk, thus
+/// it also finds an error after the first test.
+pub fn files(root: &Path) -> Result<BTreeSet<PathBuf>, Error> {
+    let mut tree = Tree::new(root, Until::End);
+    tree.walk()?;
+    tree.seen
+        .into_iter()
+        .map(|(path, _)| {
+            path.canonicalize()
+                .map_err(|source| Error::Read { path, source })
+        })
+        .collect()
+}
+
+/// Where a walk stops.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Until {
+    /// At the first thing that counts as a test.
+    FirstTest,
+    /// After the last file.
+    End,
 }
 
 /// One file of the tree.
@@ -195,11 +219,40 @@ struct Tree {
     files: Vec<SourceFile>,
     /// Each file that the walk read, with the directory of its child modules.
     seen: BTreeSet<(PathBuf, PathBuf)>,
+    until: Until,
 }
 
 impl Tree {
-    /// Whether `file` itself holds a test. Adds the file of each `mod` item and
-    /// of each `include!`.
+    /// The tree of the target whose root file is `root`, before the walk.
+    fn new(root: &Path, until: Until) -> Self {
+        Self {
+            files: vec![SourceFile::owner_of_its_directory(root.to_path_buf())],
+            seen: BTreeSet::new(),
+            until,
+        }
+    }
+
+    /// Reads the files of the tree. Gives `true` when a test stopped the walk.
+    fn walk(&mut self) -> Result<bool, Error> {
+        while let Some(file) = self.files.pop() {
+            // One file can be a module and an included file. Its child modules
+            // then lie in two directories, thus the walk reads it for each of
+            // them.
+            let key = (file.path.clone(), file.children.clone());
+            if self.seen.insert(key) && self.read(&file)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// True when a test stops this walk.
+    fn stops_at_a_test(&self) -> bool {
+        self.until == Until::FirstTest
+    }
+
+    /// Whether a test in `file` itself stops the walk. Adds the file of each
+    /// `mod` item and of each `include!`.
     fn read(&mut self, file: &SourceFile) -> Result<bool, Error> {
         let source = fs::read_to_string(&file.path).map_err(|source| Error::Read {
             path: file.path.clone(),
@@ -234,8 +287,8 @@ impl Tree {
         )
     }
 
-    /// Whether `tokens` hold a test. Adds the file of each `mod` item and of each
-    /// `include!`.
+    /// Whether a test in `tokens` stops the walk. Adds the file of each `mod` item
+    /// and of each `include!`.
     fn scan(&mut self, tokens: TokenStream, place: &Place<'_>) -> Result<bool, Error> {
         let tokens: Vec<TokenTree> = tokens.into_iter().collect();
         // The values of the `#[path]` attributes since the last item.
@@ -247,8 +300,9 @@ impl Tree {
                 [TokenTree::Punct(hash), TokenTree::Group(attribute), after @ ..]
                     if hash.as_char() == '#' && attribute.delimiter() == Delimiter::Bracket =>
                 {
-                    if names_a_test(attribute.stream())
-                        || takes_its_path_from_a_macro(attribute.stream())
+                    if self.stops_at_a_test()
+                        && (names_a_test(attribute.stream())
+                            || takes_its_path_from_a_macro(attribute.stream()))
                     {
                         return Ok(true);
                     }
@@ -258,7 +312,7 @@ impl Tree {
                 // `mod $name`: only an expansion of the macro gives the file, or
                 // the directory of an inline module.
                 [TokenTree::Ident(keyword), TokenTree::Punct(dollar), ..]
-                    if keyword == "mod" && dollar.as_char() == '$' =>
+                    if self.stops_at_a_test() && keyword == "mod" && dollar.as_char() == '$' =>
                 {
                     return Ok(true);
                 }
@@ -281,10 +335,11 @@ impl Tree {
                 [TokenTree::Ident(keyword), TokenTree::Punct(bang), TokenTree::Group(argument), after @ ..]
                     if keyword == INCLUDE && bang.as_char() == '!' =>
                 {
-                    let Some(path) = only_string_literal(argument.stream()) else {
-                        return Ok(true);
-                    };
-                    self.add_included(&path, place);
+                    match only_string_literal(argument.stream()) {
+                        Some(path) => self.add_included(&path, place),
+                        None if self.stops_at_a_test() => return Ok(true),
+                        None => {}
+                    }
                     after
                 }
                 [TokenTree::Punct(bang), TokenTree::Ident(_), TokenTree::Group(body), after @ ..]

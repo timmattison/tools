@@ -13,6 +13,7 @@ path = "src/lib.rs"
 [[bin]]
 name = "wb"
 path = "src/main.rs"
+test = false
 
 [dependencies]
 buildinfo.workspace = true

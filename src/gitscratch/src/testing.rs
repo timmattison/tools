@@ -69,7 +69,7 @@ const FIXTURE_USER_EMAIL: &str = "gitscratch@example.com";
 ///   `.git/objects/maintenance.lock` for some milliseconds after the commit
 ///   returns, so a test that reads the `.git` directory before and after a run
 ///   sees a file come and go. `src/kitchen-sync/tests/production-git-env-isolation.rs`
-///   and `src/nwt/tests/support/mod.rs` carry the same fix for the same race.
+///   and `src/nwt/tests/integration/support/mod.rs` carry the same fix for the same race.
 const FIXTURE_CONFIG: [(&str, &str); 4] = [
     ("user.email", FIXTURE_USER_EMAIL),
     ("user.name", FIXTURE_USER_NAME),
@@ -278,7 +278,7 @@ impl TestRepo {
             // The same immunity `git_in` takes, in the same words and for the
             // same reason: a fixture that inherits a redirected `GIT_DIR` or
             // `GIT_INDEX_FILE` writes its objects into the developer's real
-            // repository instead of this one. `tests/isolation.rs` reaches this
+            // repository instead of this one. `tests/integration/isolation.rs` reaches this
             // spawn through `commit_file_named_by_bytes`.
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
@@ -1695,7 +1695,7 @@ impl DetachedGitDirRepo {
             // `--git-dir` and `--work-tree` on this command line outrank the
             // first two variables, and nothing on it outranks `GIT_INDEX_FILE`,
             // so the sweep is the whole of the guard against this fixture's own
-            // `git add` landing in the developer's index. `tests/isolation.rs`
+            // `git add` landing in the developer's index. `tests/integration/isolation.rs`
             // reaches this spawn.
             .output()
             .unwrap_or_else(|e| panic!("failed to spawn git {args:?}: {e}"));

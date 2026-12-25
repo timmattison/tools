@@ -6,6 +6,11 @@ license.workspace = true
 authors.workspace = true
 description = "Non-linear editor for terminal recordings"
 
+[[bin]]
+name = "nle"
+path = "src/main.rs"
+test = false
+
 [lib]
 name = "nle_lib"
 

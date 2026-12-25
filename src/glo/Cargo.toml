@@ -5,6 +5,11 @@ edition.workspace = true
 authors = ["Tim Mattison"]
 description = "A tool to find large objects in Git repositories"
 
+[[bin]]
+name = "glo"
+path = "src/main.rs"
+test = false
+
 [dependencies]
 anyhow.workspace = true
 buildinfo.workspace = true

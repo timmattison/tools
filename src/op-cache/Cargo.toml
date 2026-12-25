@@ -12,6 +12,7 @@ path = "src/lib.rs"
 [[bin]]
 name = "op-cache"
 path = "src/main.rs"
+test = false
 
 [dependencies]
 buildinfo.workspace = true

@@ -7,6 +7,7 @@ description = "cloc DVA: a code counter that reports test code apart from produc
 [[bin]]
 name = "cdva"
 path = "src/main.rs"
+test = false
 
 [dependencies]
 anyhow.workspace = true

@@ -942,18 +942,18 @@ cost the developer a worktree.
 
 ## Testing
 
-`tests/replay-progress.rs` holds the reports of a replay. A merge reports its
+`tests/integration/replay_progress.rs` holds the reports of a replay. A merge reports its
 three phases in order and no commit position. A halt at 3 of 5 reports that
 position. A rebase of 30 commits ends at 30/30. No test asserts how many
 reports arrive between the first and the last, because the poll depends on
 timing.
 
-`tests/console-progress.rs` holds the display on a pseudo-terminal of a size
+`tests/integration/console_progress.rs` holds the display on a pseudo-terminal of a size
 that the test chose, with a delay of zero. The bar shows, and the rows of the
 verdict, the note, and the error hold no part of it. A run with `-q`, a delay
 of one hour, or stderr on a pipe writes no byte of the display.
 
-`tests/safety.rs` pins nine properties across eight tests, each verified by
+`tests/integration/safety.rs` pins nine properties across eight tests, each verified by
 mutation — break the guard, watch that specific test fail, put it back. The two
 counts differ because the teardown test pins two of them, the removal itself and
 the backend its halted rebase is inspected under, and each gets a bullet:
@@ -1018,7 +1018,7 @@ test binary rather than in it: the environment is process-wide, and mutating it
 in place reaches every sibling test and every concurrent run of the suite. All
 three go through `gitscratch::testing`'s `run_child_half`, which is the one
 child runner in this crate: every child half here, in `src/testing.rs` and in
-`tests/isolation.rs`, is spawned by it, and it alone decides what counts as a
+`tests/integration/isolation.rs`, is spawned by it, and it alone decides what counts as a
 child that ran.
 
 That decision is the reason the runner is one function rather than a copy per
@@ -1087,7 +1087,7 @@ the ends of a path, where a reader that trims takes a character off a name that
 had one.
 `a_non_ascii_path_read_back_through_run_is_not_octal_escaped` pins
 **`core.quotePath=false`**, a row above, against `Git::run`. That setting used to
-be pinned from the other direction, by `tests/conflicts.rs` asserting the
+be pinned from the other direction, by `tests/integration/conflicts.rs` asserting the
 *answer* a non-ASCII path produces, and it stopped testing this setting the
 moment `nul_separated_paths` became the path-list reader: `-z` output is unquoted
 whatever `quotePath` says, so removing the pin today leaves every integration
@@ -1198,9 +1198,9 @@ The fixture builder stamps commits too, and is covered on its own ground in
 actual commit to ask about, so it reads `git log` back for author, committer and
 both raw dates. It re-executes its own test binary with a hook's identity
 variables set on the *child* for the reason the two above do, and through the
-same `run_child_half` — the runner `tests/isolation.rs` reaches for as well. It
+same `run_child_half` — the runner `tests/integration/isolation.rs` reaches for as well. It
 used to carry a child check of its own, which accepted any child whose output
-held the literal `1 passed`. `tests/isolation.rs` carried a third copy of that
+held the literal `1 passed`. `tests/integration/isolation.rs` carried a third copy of that
 same weaker check. One runner is what stops three guards standing at two
 strengths.
 
@@ -1299,12 +1299,12 @@ from under it — the guard table, and this walkthrough, which went on describin
 four tests through the commits that added two more — so this one is checked
 rather than trusted too.
 
-`tests/conflicts.rs` now pins the reader rather than the setting, and pins it
+`tests/integration/conflicts.rs` now pins the reader rather than the setting, and pins it
 over both classes of name the setting cannot rescue: one git quotes anyway
 (`back\slash.txt`, `quo"te.txt`) and one a trimming reader erodes (` lead.txt`,
 `trail.txt `, `　wide.txt `, whose leading `U+3000` Rust's Unicode-aware
 `str::trim` eats as readily as a space). Both halves of the defect are asserted
-together, because they break together — the name and the count. `tests/repo.rs`
+together, because they break together — the name and the count. `tests/integration/repo.rs`
 covers the other call site's one wrinkle: `status --porcelain -z` spends two
 fields on a record that names where the content came from, and such a record is
 one uncommitted file. All four spellings of it have a test there, because the
@@ -1320,7 +1320,7 @@ tests each carry an armed control, since an undetected copy comes back as
 pairing ever running.
 
 **The removed location variables**, the `GIT_DIR` row above, are pinned by
-`tests/isolation.rs`, which has to reach for a mechanism the rest of the suite
+`tests/integration/isolation.rs`, which has to reach for a mechanism the rest of the suite
 does not. `std::env::set_var` is process-global and `unsafe`, and Rust runs a
 binary's tests as threads of one process, so poisoning the environment there
 would race every other test. The tests re-execute the test binary instead, with
@@ -1357,7 +1357,7 @@ fixture's own `git add` stages into the index the environment names. The
 mutation record in [`MUTATIONS.md`](./MUTATIONS.md) carries what that looks
 like: the victim's own staged file arriving in the fixture's commit.
 
-`tests/halts.rs` covers the other half of telling the truth: not that the
+`tests/integration/halts.rs` covers the other half of telling the truth: not that the
 harness leaves the repository alone, but that it does not report a cheap number
 for work it dropped. It puts a replay in each halt state *for real* — a resolved
 conflict whose commit cannot be written, a clean pick whose commit cannot be
@@ -1417,11 +1417,12 @@ magic-path one no longer does is redden when `--literal-pathspecs` is removed,
 which [`MUTATIONS.md`](./MUTATIONS.md) records rather than leaves to be
 re-derived.
 
-`tests/hook_environment.rs` runs a whole replay under the environment `git
+`tests/integration/hook_environment.rs` runs a whole replay under the environment `git
 commit` actually exports to a pre-commit hook — the everyday way a consumer is
 invoked, since a pre-commit hook running a test suite runs whatever that suite
-drives. It is a test binary of its own because the environment is process-wide,
-and cargo gives every integration test file its own process.
+drives. It runs in a re-executed child of the test binary, through
+`run_child_half`, because the environment is process-wide and the tests of one
+binary share one process.
 
 The genuinely-empty halt is driven explicitly rather than assumed: on git 2.55 a
 patch already upstream is dropped without halting, a resolution that empties a
@@ -1464,7 +1465,7 @@ That second half is the one that rots, and it rots green. Anyone changing
 `safety_config`, `Scratch::create` or the teardown should re-run the relevant
 mutation rather than trusting a green suite.
 
-`tests/repo.rs` covers the pre-flight separately, since what it must get right
+`tests/integration/repo.rs` covers the pre-flight separately, since what it must get right
 is the *cheap rejection*: a directory that is not a repository and a revision
 that does not resolve both have to fail there, by name. The premise for the
 first of those comes from `not_a_repository()` rather than from a bare
@@ -1499,7 +1500,7 @@ The last of those is why the fixture is contested in two places at two depths �
 every other fixture's conflicts sit at the repository root, where a
 root-relative name and a cwd-relative one are the same string.
 
-`tests/conflicts.rs` covers the answer rather than the safety of getting it:
+`tests/integration/conflicts.rs` covers the answer rather than the safety of getting it:
 whether a replay conflicted at all, that the per-file breakdown accumulates
 across stops and adds up to the total it explains, and that a conflicted
 `日本語.txt` comes back by its real name carrying its real hunk count. It also
@@ -1627,7 +1628,7 @@ stop count that disagree about whether anything conflicted, in both directions:
 stops with no files would otherwise render the clean line and swallow them, and
 files with no stops would report a replay that never halted.
 
-`tests/diffs.rs` covers the halt diffs that the three capturing entrances give
+`tests/integration/diffs.rs` covers the halt diffs that the three capturing entrances give
 beside the counts. A rebase replay of `contested_region_repo()` gives three
 halt diffs in stop order. Each one names its own stopped commit and holds the
 markers of its own region, and the counts equal those of the plain entrance.
@@ -1658,7 +1659,7 @@ commit on one line under `log.showSignature=true`. The seventh, on
 [`MUTATIONS.md`](./MUTATIONS.md) records why.
 
 Consumers pin what they compose on top of the harness. `grist`'s own
-`tests/safety.rs` asserts that a full simulation — its `checkout --detach` →
+`tests/integration/safety.rs` asserts that a full simulation — its `checkout --detach` →
 `replay_rebase` → `squash_into` sequence, which this crate's tests cannot see —
 leaves every real branch ref where it found it.
 
@@ -1754,10 +1755,11 @@ command sets or removes wins. Output processing is
 off, so the bytes come back as the child wrote them. The master end is read on
 a thread of its own, so output of any size comes back whole. The helper lives
 here because both tools need it, and two copies of the same `unsafe` code part
-company. `tests/pty.rs` holds the helper to those claims.
-`tests/pty-descriptors.rs` holds that the terminal reaches the child on its
-standard streams alone. It is a target of its own, because a second test in its
-process can open a terminal before the close-on-exec flag is set.
+company. `tests/integration/pty.rs` holds the helper to those claims.
+`tests/integration/pty_descriptors.rs` holds that the terminal reaches the child
+on its standard streams alone. Its test starts the test binary again on itself
+alone, through `run_child_half`, because a second test in the same process can
+open a terminal before the close-on-exec flag is set.
 
 It also holds `gitscratch::testing::git_shim`, a `git` that goes first on
 `PATH`. The shim logs each call, one record for each call and one field for each

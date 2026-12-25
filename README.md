@@ -71,9 +71,9 @@ so a chatty child cannot fill a pipe. It kills and reaps a child that does not f
 cannot hang the caller. Used by `cwt`, `drun`, `gsw`, and `ha`.
 
 ### modtree
-A shared Rust library that reads the module tree of a Rust target, and says whether it holds a test. It follows each
-`mod` item to the file that rustc reads for it, with `#[path]`. Used by `workit audit` to find a test harness that no
-test needs.
+A shared Rust library that reads the module tree of a Rust target. It gives the files of the tree, and it says whether
+the tree holds a test. It follows each `mod` item to the file that rustc reads for it, with `#[path]`. Used by
+`workit audit` to find a test harness that no test needs, and by the guards of this repository.
 
 See [src/modtree/README.md](src/modtree/README.md) for the rules.
 
