@@ -54,15 +54,33 @@ pub struct InstalledPlugins {
 }
 
 impl InstalledPlugins {
-    /// The plugins that the editor runs.
+    /// The plugins that the editor runs: the plugin of each development folder,
+    /// and then each plugin of the directory whose place no such plugin takes. No
+    /// two of them have the same name.
     pub fn active(&self) -> impl Iterator<Item = &LoadedPlugin> {
-        self.loaded.iter()
+        let taken = |name: &PluginName| {
+            self.in_development()
+                .any(|plugin| plugin.manifest.name() == name)
+        };
+        let installed = self.loaded.iter();
+        self.in_development()
+            .chain(installed.filter(move |plugin| !taken(plugin.manifest.name())))
     }
 
-    /// The installed plugin whose place the plugin `development` takes.
+    /// The plugin of each development folder that has one.
+    fn in_development(&self) -> impl Iterator<Item = &LoadedPlugin> {
+        let folders = self.development.iter();
+        folders.filter_map(|folder| folder.plugin.as_ref())
+    }
+
+    /// The plugin of the directory whose place `development`, the plugin of a
+    /// development folder, takes.
     #[must_use]
-    pub fn replaced_by(&self, _development: &LoadedPlugin) -> Option<&LoadedPlugin> {
-        None
+    pub fn replaced_by(&self, development: &LoadedPlugin) -> Option<&LoadedPlugin> {
+        let name = development.manifest.name();
+        self.loaded
+            .iter()
+            .find(|plugin| plugin.manifest.name() == name)
     }
 
     /// A registry with each filter that ships with the app, and each filter

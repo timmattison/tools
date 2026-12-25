@@ -8,7 +8,7 @@
 
 use std::path::{Path, PathBuf};
 
-use nle_plugins::{Limits, PluginFolder};
+use nle_plugins::{Limits, PluginFolder, PluginName};
 use sha2::{Digest, Sha256};
 
 use super::directory::refuse_a_shared_name;
@@ -61,23 +61,120 @@ impl Contents {
             component,
         }
     }
+
+    /// The name of the plugin, when the manifest is usable.
+    fn name(&self) -> Option<&PluginName> {
+        Some(self.manifest.as_ref().ok()?.manifest().name())
+    }
 }
 
 /// Loads the plugin of each of the `folders`. Each call of a plugin gets `limits`.
+///
+/// `old` is what the last load gave, for plugins with the same `limits`:
+///
+/// - A plugin whose files did not change does not load again, thus its log stays.
+/// - A folder whose files do not load keeps its old plugin, and the reason shows.
+///
+/// When two folders have the same plugin name, neither of the new versions loads.
+/// Each folder with a valid manifest counts, also when its component is absent or
+/// broken.
 pub(super) fn load(
-    _folders: &[PathBuf],
-    _old: &[DevelopmentFolder],
-    _limits: Limits,
-    _host: HostFn,
+    folders: &[PathBuf],
+    old: &[DevelopmentFolder],
+    limits: Limits,
+    host: HostFn,
 ) -> Vec<DevelopmentFolder> {
-    Vec::new()
+    let read = folders
+        .iter()
+        .map(|folder| (folder.clone(), Contents::of(folder)))
+        .collect();
+    load_read(read, old, limits, host)
 }
 
-/// Loads the `old` folders again when the files of one of them changed.
+/// Loads the `old` folders again when the files of one of them changed, by the
+/// rules of [`load`]. The answer is `None` when no file changed.
 pub(super) fn reload(
-    _old: &[DevelopmentFolder],
-    _limits: Limits,
-    _host: HostFn,
+    old: &[DevelopmentFolder],
+    limits: Limits,
+    host: HostFn,
 ) -> Option<Vec<DevelopmentFolder>> {
-    None
+    let read: Vec<(PathBuf, Contents)> = old
+        .iter()
+        .map(|old| (old.folder.clone(), Contents::of(&old.folder)))
+        .collect();
+    let changed = old
+        .iter()
+        .zip(&read)
+        .any(|(old, (_, contents))| old.contents != *contents);
+    changed.then(|| load_read(read, old, limits, host))
+}
+
+/// Loads the plugin of each folder of `read`, by the rules of [`load`].
+fn load_read(
+    read: Vec<(PathBuf, Contents)>,
+    old: &[DevelopmentFolder],
+    limits: Limits,
+    host: HostFn,
+) -> Vec<DevelopmentFolder> {
+    let outcomes: Vec<Result<LoadedPlugin, String>> = read
+        .iter()
+        .map(|(folder, contents)| {
+            let opened = contents.manifest.as_ref().map_err(String::clone)?;
+            let name = opened.manifest().name();
+            let same = read
+                .iter()
+                .filter(|(_, other)| other.name() == Some(name))
+                .map(|(folder, _)| folder.display().to_string());
+            refuse_a_shared_name(name, same, GIVE_EACH_ITS_NAME)?;
+            if let Some(plugin) = unchanged(old, folder, contents) {
+                return Ok(plugin.clone());
+            }
+            let host = host().map_err(ToString::to_string)?;
+            load_folder(host, opened, limits).map_err(|error| error.to_string())
+        })
+        .collect();
+    // A plugin that loads takes its name from an old version in a different
+    // folder, thus two plugins with one name never run together.
+    let taken: Vec<PluginName> = outcomes
+        .iter()
+        .flatten()
+        .map(|plugin| plugin.manifest.name().clone())
+        .collect();
+    read.into_iter()
+        .zip(outcomes)
+        .map(|((folder, contents), outcome)| {
+            let (plugin, failure) = match outcome {
+                Ok(plugin) => (Some(plugin), None),
+                Err(reason) => {
+                    let kept = of_folder(old, &folder)
+                        .and_then(|old| old.plugin.clone())
+                        .filter(|plugin| !taken.contains(plugin.manifest.name()));
+                    (kept, Some(reason))
+                }
+            };
+            DevelopmentFolder {
+                folder,
+                plugin,
+                failure,
+                contents,
+            }
+        })
+        .collect()
+}
+
+/// What the last load gave for `folder`.
+fn of_folder<'o>(old: &'o [DevelopmentFolder], folder: &Path) -> Option<&'o DevelopmentFolder> {
+    old.iter().find(|old| old.folder == folder)
+}
+
+/// The plugin that the last load of `folder` gave for the same `contents`.
+fn unchanged<'o>(
+    old: &'o [DevelopmentFolder],
+    folder: &Path,
+    contents: &Contents,
+) -> Option<&'o LoadedPlugin> {
+    of_folder(old, folder)
+        .filter(|old| old.failure.is_none() && old.contents == *contents)?
+        .plugin
+        .as_ref()
 }
