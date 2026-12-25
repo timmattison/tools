@@ -350,7 +350,6 @@ impl fmt::Display for Shown<'_> {
 mod tests {
     use super::*;
     use crate::connection::{HostNaming, RemoteBinary};
-    use std::time::Duration;
 
     /// The PID of the lines in these tests.
     fn pid() -> Pid {
