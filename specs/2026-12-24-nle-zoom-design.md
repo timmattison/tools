@@ -119,7 +119,9 @@ goes directly from the region of A to the region of B. `nle` thus does not refus
 two zooms at the same time.
 
 **Dim.** Black at an opacity of `0.6 * weight` covers each cell outside the region
-of the zoom. This strength is the strength of the row range of a highlight.
+of the zoom. A cell outside the regions of two zooms gets the sum of the two
+opacities, thus the dim stays at 0.6 while the view goes from one region to the
+next. This strength is the strength of the row range of a highlight.
 
 **What moves.** The highlights and the texts over the terminal name cells, thus
 they move and scale with the terminal. A text above or below the terminal is in a

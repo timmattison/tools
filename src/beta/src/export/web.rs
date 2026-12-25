@@ -191,10 +191,12 @@ const HTML_TEMPLATE: &str = r#"<!DOCTYPE html>
             overflow: hidden;
             pointer-events: none;
         }
+        /* The blend adds the opacities of the dims. */
         .zoom-dim {
             position: absolute;
             visibility: hidden;
             opacity: 0;
+            mix-blend-mode: plus-lighter;
         }
         {%- endif %}
     </style>
