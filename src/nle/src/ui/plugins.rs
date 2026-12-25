@@ -90,7 +90,7 @@ pub(super) struct Plugins {
     /// The turn of a load. A load of all plugins and a load of the development
     /// folders do not run together, thus an old result never replaces a new one.
     turn: Signal<Arc<Mutex<()>>>,
-    /// The reason for each development folder that has no watch.
+    /// The reason for each development folder whose watch failed.
     unwatched: Signal<Vec<String>>,
 }
 

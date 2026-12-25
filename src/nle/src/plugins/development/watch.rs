@@ -62,8 +62,9 @@ impl FolderWatch {
     /// that a build deleted and made again has a watch. Look at the files after
     /// each start, because a change before it gives no notice.
     ///
-    /// The answer has one text for each folder that has no watch. Each text
-    /// gives the fact, and then the next step.
+    /// The answer has one text for each folder whose watch failed. Each text gives
+    /// the fact, and then the next step. An absent folder gives no text, because
+    /// [`Self::changed`] tells when it comes.
     pub async fn start(&mut self) -> Vec<String> {
         self.watchers.clear();
         self.places.clear();
