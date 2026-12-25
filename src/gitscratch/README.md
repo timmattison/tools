@@ -1756,9 +1756,10 @@ off, so the bytes come back as the child wrote them. The master end is read on
 a thread of its own, so output of any size comes back whole. The helper lives
 here because both tools need it, and two copies of the same `unsafe` code part
 company. `tests/integration/pty.rs` holds the helper to those claims.
-`tests/integration/pty_descriptors.rs` holds that the terminal reaches the child on its
-standard streams alone. It is a target of its own, because a second test in its
-process can open a terminal before the close-on-exec flag is set.
+`tests/integration/pty_descriptors.rs` holds that the terminal reaches the child
+on its standard streams alone. Its test starts the test binary again on itself
+alone, through `run_child_half`, because a second test in the same process can
+open a terminal before the close-on-exec flag is set.
 
 It also holds `gitscratch::testing::git_shim`, a `git` that goes first on
 `PATH`. The shim logs each call, one record for each call and one field for each
