@@ -17,6 +17,9 @@ use super::{load_folder, LoadedPlugin};
 
 #[cfg(test)]
 mod tests;
+mod watch;
+
+pub use watch::FolderWatch;
 
 /// The next step for two development folders with one plugin name.
 const GIVE_EACH_ITS_NAME: &str = "Give each plugin its own `name` in plugin.json, or start the \
