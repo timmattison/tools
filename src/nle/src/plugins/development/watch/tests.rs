@@ -338,6 +338,30 @@ async fn a_parent_that_the_user_cannot_read_does_not_stop_the_hot_reload() {
     assert_change(&mut watch, "a file of the folder").await;
 }
 
+/// The user cannot read the folder, thus its watch fails. A build can then put a
+/// different directory in its place.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_folder_whose_watch_failed_gives_a_notice_of_a_new_directory() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = tempfile::tempdir().expect("a temporary folder");
+    let (plugin, old) = (root.path().join("plugin"), root.path().join("old"));
+    fs::create_dir(&plugin).expect("the folder");
+    fs::set_permissions(&plugin, fs::Permissions::from_mode(0o000)).expect("the rights");
+    if fs::read_dir(&plugin).is_ok() {
+        // The user root reads each directory, thus this problem cannot occur.
+        return;
+    }
+    let mut watch = FolderWatch::new(vec![plugin.clone()]);
+    assert_eq!(watch.start().await.len(), 1, "one problem");
+    assert!(!watch.has_new_place().await, "the same directory");
+    fs::rename(&plugin, &old).expect("no old folder");
+    fs::create_dir(&plugin).expect("the new folder");
+    fs::remove_dir(&old).expect("the end of the old folder");
+    assert_change(&mut watch, "the new folder").await;
+}
+
 /// The load reads the files. If the watch told of a read, each load started the
 /// next one.
 #[test]
@@ -401,6 +425,7 @@ fn a_folder_with_no_watch_gives_the_fact_and_the_next_step() {
     for part in [
         "/build/日本語",
         "limit reached",
+        "can miss a change of a file in it",
         "Then start the editor again",
     ] {
         assert!(text.contains(part), "no {part} in {text}");
