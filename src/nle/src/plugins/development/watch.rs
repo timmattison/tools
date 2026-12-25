@@ -126,10 +126,10 @@ fn watch_folder(
     // directories above it tell of a new one. They come first, thus no new
     // folder falls between the two.
     let above = directories_above(folder);
-    let above = above
+    let watched = above
         .iter()
         .map(|above| (above.as_path(), RecursiveMode::NonRecursive));
-    for (path, mode) in above.chain([(folder, RecursiveMode::Recursive)]) {
+    for (path, mode) in watched.chain([(folder, RecursiveMode::Recursive)]) {
         if !path.is_dir() {
             continue;
         }
@@ -142,6 +142,11 @@ fn watch_folder(
             }
             Err(error) => return Err(error),
         }
+    }
+    // A directory that came before its parent had a watch gave no event, and it
+    // has no watch. The notice makes the editor start the watch again.
+    if directories_above(folder) != above {
+        changes.send_replace(());
     }
     Ok(())
 }
