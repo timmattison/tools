@@ -680,9 +680,10 @@ impl Panel {
                 {self.region_fields(shown)}
             }
             for option in manifest.options() {
-                // The name is in the key, thus a different plugin gets new
-                // widgets, and no widget keeps the limits of an old one.
-                div { key: "{manifest.name()}/{option.key()}",
+                // The name and the type with its limits are in the key, thus a
+                // different plugin and a new version get new widgets, and no
+                // widget keeps the limits of an old one.
+                div { key: "{manifest.name()}/{option.key()}/{option.option_type():?}",
                     {
                         let name = manifest.name().clone();
                         let key = option.key().clone();

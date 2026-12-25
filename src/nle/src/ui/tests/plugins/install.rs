@@ -423,6 +423,32 @@ async fn an_install_waits_for_the_end_of_a_load() {
     assert!(window.html().contains(&name(GRID)), "{}", window.html());
 }
 
+/// The load after an install has the same limits, thus an old version of a
+/// development plugin still obeys them.
+#[tokio::test]
+async fn an_install_keeps_the_old_version_of_a_development_plugin() {
+    let server = grid_server("1.0.0").await;
+    let home = Home::new(&[]);
+    let folder = home.0.path().join("development");
+    install_in(SPAN_FORM, &folder);
+    let store = home
+        .store()
+        .with_downloader(server.downloader())
+        .with_development(vec![folder.clone()]);
+    let mut window = Window::open(&Fakes::new().plugins(store));
+    window.plugins_loaded().await;
+    fs::write(folder.join("plugin.json"), "not JSON").expect("the manifest");
+    let kept = "not a JSON object";
+    window.page_until(kept, |page| page.contains(kept)).await;
+
+    window.download_plugin(&server.url(MANIFEST)).await;
+    window.accept_plugin().await;
+    let page = window.html();
+    for text in [&name(GRID), &name("time-dilation"), kept] {
+        assert!(page.contains(text), "no {text} in {page}");
+    }
+}
+
 /// The editor finds the problem before it asks the server.
 #[tokio::test]
 async fn a_system_with_no_data_directory_downloads_nothing() {

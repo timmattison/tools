@@ -1,10 +1,11 @@
 //! The place where the editor finds its plugins and keeps their limits: the
-//! plugins directory, the settings file, and the host.
+//! plugins directory, the development folders, the settings file, and the host.
 
 use std::path::{Path, PathBuf};
 
 use nle_plugins::{Host, HostError};
 
+use super::development::{self, DevelopmentFolder};
 use super::directory::{self, InstalledPlugins};
 use super::install::{self, Download, Downloader, InstallError};
 use crate::error::NleError;
@@ -148,20 +149,57 @@ impl PluginStore {
             .ok_or(InstallError::NoDirectory(NO_DATA_DIRECTORY))
     }
 
-    /// Loads each plugin of the directory on a blocking thread, because the
-    /// compile of a component takes time. Each call of a plugin gets `limits`.
-    pub async fn load(&self, limits: PluginLimits) -> InstalledPlugins {
+    /// Loads each plugin of the directory and of the development folders on a
+    /// blocking thread, because the compile of a component takes time. Each call of
+    /// a plugin gets `limits`.
+    ///
+    /// `old` is what the last load gave for the development folders, for plugins
+    /// with the same `limits`. A folder whose files do not load keeps its old
+    /// plugin. With no old folder, each plugin loads again.
+    pub async fn load(
+        &self,
+        limits: PluginLimits,
+        old: Vec<DevelopmentFolder>,
+    ) -> InstalledPlugins {
         let problem = |problem: String| InstalledPlugins {
             problem: Some(problem),
             ..InstalledPlugins::default()
         };
-        let Some(directory) = self.directory.clone() else {
-            return problem(NO_DATA_DIRECTORY.to_owned());
-        };
+        let directory = self.directory.clone();
+        let folders = self.development.clone();
         let host = self.host;
-        crate::commands::run_blocking(move || Ok(directory::load(&directory, limits.into(), host)))
+        crate::commands::run_blocking(move || {
+            let installed = match directory {
+                Some(directory) => directory::load(&directory, limits.into(), host),
+                None => problem(NO_DATA_DIRECTORY.to_owned()),
+            };
+            Ok(InstalledPlugins {
+                development: development::load(&folders, &old, limits.into(), host),
+                ..installed
+            })
+        })
+        .await
+        .unwrap_or_else(|error| problem(editor_bug(&error)))
+    }
+
+    /// Loads the `old` development folders again when the files of one of them
+    /// changed. The answer is `None` when no file changed. Each other rule is the
+    /// one of [`Self::load`].
+    pub async fn reload_development(
+        &self,
+        limits: PluginLimits,
+        old: Vec<DevelopmentFolder>,
+    ) -> Option<Vec<DevelopmentFolder>> {
+        let host = self.host;
+        let mut kept = old.clone();
+        crate::commands::run_blocking(move || Ok(development::reload(&old, limits.into(), host)))
             .await
-            .unwrap_or_else(|error| problem(editor_bug(&error)))
+            .unwrap_or_else(|error| {
+                for folder in &mut kept {
+                    folder.failure = Some(editor_bug(&error));
+                }
+                Some(kept)
+            })
     }
 }
 

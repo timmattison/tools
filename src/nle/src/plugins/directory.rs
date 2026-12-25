@@ -55,16 +55,20 @@ pub struct InstalledPlugins {
 
 impl InstalledPlugins {
     /// The plugins that the editor runs: the plugin of each development folder,
-    /// and then each plugin of the directory whose place no such plugin takes. No
-    /// two of them have the same name.
+    /// and then each of [`Self::not_replaced`]. No two of them have the same name.
     pub fn active(&self) -> impl Iterator<Item = &LoadedPlugin> {
-        let taken = |name: &PluginName| {
-            self.in_development()
+        self.in_development().chain(self.not_replaced())
+    }
+
+    /// Each plugin of the directory whose place no plugin of a development folder
+    /// takes.
+    pub fn not_replaced(&self) -> impl Iterator<Item = &LoadedPlugin> {
+        self.loaded.iter().filter(|installed| {
+            let name = installed.manifest.name();
+            !self
+                .in_development()
                 .any(|plugin| plugin.manifest.name() == name)
-        };
-        let installed = self.loaded.iter();
-        self.in_development()
-            .chain(installed.filter(move |plugin| !taken(plugin.manifest.name())))
+        })
     }
 
     /// The plugin of each development folder that has one.

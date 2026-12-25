@@ -71,7 +71,8 @@ fn row(plugin: &str, version: &str) -> String {
 /// The time of the playhead and the duration of the preview, for a render of
 /// `seconds`.
 fn readout(seconds: f64) -> String {
-    format!("{READOUT_START}0:00.0 / {}", format_duration(seconds))
+    let [start, end] = [0.0, seconds].map(format_duration);
+    format!("{READOUT_START}{start} / {end}")
 }
 
 /// A test root that shows the preview and the Plugins section.
@@ -218,6 +219,26 @@ async fn two_development_folders_with_one_name_show_a_reason_that_names_both() {
     let page = window.html();
     assert!(page.contains(&row("time-dilation", "0.1.0")), "{page}");
     assert!(!page.contains("did not load"), "{page}");
+}
+
+/// Many builds delete their folder first. The watch of the old folder ends with it,
+/// thus only a new watch finds the last change of this test.
+#[tokio::test]
+async fn a_folder_that_a_build_makes_again_still_reloads() {
+    let home = Home::with_plugin();
+    let folder = home.development("plugin");
+    let (mut window, _) = window_with_filter(home.store_with(&["plugin"])).await;
+    fs::remove_dir_all(&folder).expect("no folder");
+    window.reloads_until(KEEPS).await;
+    for version in ["0.2.0", "0.3.0"] {
+        install_in(SPAN_FORM, &folder);
+        edit_manifest(&folder, |manifest| {
+            manifest["name"] = NAME.into();
+            manifest["version"] = version.into();
+        });
+        window.reloads_until(&row(NAME, version)).await;
+    }
+    assert!(!window.html().contains(KEEPS), "{}", window.html());
 }
 
 /// An old version has the old limits, and the new limits are for each call.

@@ -81,15 +81,12 @@ impl Plugins {
         let limits = *self.limits.peek();
         spawn(async move {
             let outcome = store.install(*download, limits).await;
-            let installed = outcome.is_ok();
             self.step.set(Step::Idle);
-            if installed {
-                self.installed.set(None);
-            }
+            let old = outcome.is_ok().then(|| self.clear());
             let outcome = outcome.map_err(|error| error.to_string());
             report(on_result, INSTALL_FAILED_PREFIX, outcome);
-            if installed {
-                self.load().await;
+            if let Some(old) = old {
+                self.load(old).await;
             }
         });
     }
