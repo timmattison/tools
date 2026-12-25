@@ -14,8 +14,8 @@ use termvideo::annotation as video_annotation;
 
 use super::*;
 use crate::annotation::{
-    Annotation, AnnotationContent, AnnotationPosition, AnnotationStyle, AnnotationTransition,
-    HexColor,
+    Annotation, AnnotationContent, AnnotationPosition, AnnotationShape, AnnotationStyle,
+    AnnotationText, AnnotationTransition, HexColor, Highlight,
 };
 use crate::commands::tests::block_on;
 use crate::commands::Machine;
@@ -240,9 +240,11 @@ fn a_video_has_each_part_of_the_recording_and_each_setting() {
         start,
         duration: 0.5,
         content: AnnotationContent {
-            text: text.to_owned(),
-            position,
-            style: style(scale),
+            shape: AnnotationShape::Text(AnnotationText {
+                text: text.to_owned(),
+                position,
+                style: style(scale),
+            }),
             transition,
         },
     };
@@ -268,6 +270,20 @@ fn a_video_has_each_part_of_the_recording_and_each_setting() {
             AnnotationTransition::Instant,
             0.5,
         ),
+        // A video draws no highlight, thus the expected frames do not hold it.
+        Annotation {
+            start: 0.0,
+            duration: 1.0,
+            content: AnnotationContent {
+                shape: AnnotationShape::Highlight {
+                    highlight: Highlight::Rows {
+                        first_row: 0,
+                        last_row: 0,
+                    },
+                },
+                transition: AnnotationTransition::Instant,
+            },
+        },
     ];
 
     let video_style = |scale| video_annotation::AnnotationStyle {
@@ -276,15 +292,16 @@ fn a_video_has_each_part_of_the_recording_and_each_setting() {
         font_scale: scale,
         corner_radius: 0.5,
     };
-    let video_note =
-        |start, text: &str, position, transition, scale| video_annotation::Annotation {
+    let video_note = |start, text: &str, position, transition, scale| {
+        video_annotation::Annotation::Text(video_annotation::TextAnnotation {
             start,
             duration: 0.5,
             text: text.to_owned(),
             position,
             style: video_style(scale),
             transition,
-        };
+        })
+    };
     let video_fade = video_annotation::AnnotationTransition::Fade { seconds: 0.25 };
     let annotations = [
         video_note(

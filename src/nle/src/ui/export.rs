@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 
 use dioxus::prelude::*;
 
+use super::annotations::VideoNotice;
 use super::history::keep_keys_in_field;
 use super::renderers::ExportNotice;
 use super::{Document, Services};
@@ -421,8 +422,10 @@ pub(super) fn ExportBar(
                     "{COMPRESS_LABEL}"
                 }
             }
-            // Only a video has frames for the renderers of the project.
-            if !is_video {
+            // Only a video has frames for the renderers of the project, and it draws no highlight.
+            if is_video {
+                VideoNotice { loaded }
+            } else {
                 ExportNotice { loaded }
             }
             button {

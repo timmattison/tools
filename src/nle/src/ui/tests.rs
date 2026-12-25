@@ -25,7 +25,7 @@ use crate::export::{ExportProgress, ExportRequest, ExportTarget, Theme};
 use crate::filters::fast_forward::{self, Acceleration, Mode};
 use crate::settings::PluginLimits;
 use crate::types::{ClipId, Seconds};
-use crate::ui::export::SaveDialog;
+use crate::ui::export::{ExportKind, SaveDialog};
 use std::num::NonZeroU32;
 
 mod plugins;
@@ -1028,14 +1028,14 @@ impl Window {
     /// and Events fields of the redaction panel, then the Start and End fields
     /// of the color scheme panel, then the ten fields of the keystroke HUD
     /// panel, then the time, the label, and the search fields of the chapter
-    /// panel, then the Start, Duration, Text, Position, Background, Text color,
-    /// Font scale, Corner radius, and Transition fields of the annotation
-    /// panel, and its Fade time, Row, and Column fields. An export bar that
-    /// shows no video settings has no `input` listener.
+    /// panel, then the Start, Duration, Kind, and Transition fields of the
+    /// annotation panel, and its Fade time, Text, Position, Row, Column,
+    /// Background, Text color, Font scale, and Corner radius fields. An export
+    /// bar that shows no video settings has no `input` listener.
     ///
     /// The fields of the Plugins section come from the first render, thus they
     /// are not in this list.
-    fn open_inputs(&self) -> [ElementId; 45] {
+    fn open_inputs(&self) -> [ElementId; 46] {
         self.listeners
             .get("input")
             .map(|inputs| inputs[PLUGIN_INPUTS..].to_vec())
@@ -1102,12 +1102,12 @@ impl Window {
         self.open_inputs_at(CHAPTER_INPUTS)
     }
 
-    /// The text fields and the text area of the annotation panel, in creation
-    /// order: the Start, Duration, Text, Font scale, and Corner radius fields,
-    /// then the Fade time, Row, and Column fields. The color wells and the
-    /// Position and Transition menus are not in this list.
+    /// The text fields and the text area of the annotation panel: the Start,
+    /// Duration, Text, Font scale, Corner radius, Fade time, Row, and Column
+    /// fields. The color wells and the Kind, Position, and Transition menus are
+    /// not in this list.
     fn annotation_fields(&self) -> [ElementId; 8] {
-        let [start, duration, text, _, _, _, font_scale, corner_radius, _, fade, row, column] =
+        let [start, duration, _, _, fade, text, _, row, column, _, _, font_scale, corner_radius] =
             self.open_inputs_at(ANNOTATION_INPUTS);
         [
             start,
@@ -1123,7 +1123,7 @@ impl Window {
 
     /// The Background and the Text color wells of the annotation panel.
     fn annotation_color_wells(&self) -> [ElementId; 2] {
-        let [_, _, _, _, background, foreground, ..]: [ElementId; 12] =
+        let [_, _, _, _, _, _, _, _, _, background, foreground, ..]: [ElementId; 13] =
             self.open_inputs_at(ANNOTATION_INPUTS);
         [background, foreground]
     }
@@ -1152,13 +1152,13 @@ impl Window {
     /// Time of the idle panel, Apply Redaction of the redaction panel, Apply
     /// Color Scheme of the color scheme panel, Add Keystroke HUD of the
     /// keystroke HUD panel, Add Chapter of the chapter panel, Add Annotation and
-    /// the two presets of the annotation panel, the Add Track, Cut, Pause Tool,
+    /// the three presets of the annotation panel, the Add Track, Cut, Pause Tool,
     /// Zoom out, Zoom in, and Fit buttons of the timeline, then Play and Stop of
     /// the preview toolbar. The properties panel mounts before the timeline, and
     /// the timeline before the preview toolbar, as for the input listeners. Each more clip adds the two
     /// buttons of its row, and a recording with chapters adds the buttons of its
     /// rows, thus this list is for a recording with one clip and no chapter.
-    fn load_buttons(&self) -> [ElementId; 22] {
+    fn load_buttons(&self) -> [ElementId; 23] {
         let export = self.export_button();
         let buttons: Vec<ElementId> = self
             .newest
@@ -1218,7 +1218,7 @@ impl Window {
             ),
             "the page does not hold {APPLY_SPEED_LABEL}, then {SKIP_TO_END_LABEL}, then {APPLY_IDLE_LABEL}, then {APPLY_REDACTION_LABEL}: {page}"
         );
-        let [_, _, apply, skip, accelerate, summarize, compress, redact, apply_color, add_hud, _, _, _, _, _, _, pause_tool, _, zoom_in, _, play, stop] =
+        let [_, _, apply, skip, accelerate, summarize, compress, redact, apply_color, add_hud, _, _, _, _, _, _, _, pause_tool, _, zoom_in, _, play, stop] =
             self.load_buttons();
         self.apply = Some(apply);
         self.fast_forward_buttons = Some([skip, accelerate, summarize]);
@@ -2123,6 +2123,42 @@ async fn each_kind_shows_its_own_controls() {
             "controls of {key} (Theme, FPS, Resolution, Optimize, Compress): {page}"
         );
     }
+}
+
+/// Decision D-863-1: only a web page draws the highlights. A video leaves them
+/// out, and the export bar says so.
+#[tokio::test]
+async fn the_export_bar_says_that_a_video_does_not_show_the_highlights() {
+    let notice = "<span class=\"export-notice\" role=\"status\">\
+                  A video does not show the highlights. Export a web page to show them.</span>";
+    let mut window = open_recording().await;
+    let add = window.add_annotation_button();
+    // The presets come after the Add Annotation button, and the arrow is the last.
+    let [_, _, _, _, _, _, _, _, _, _, _, _, _, _, arrow, ..] = window.load_buttons();
+    let [start, _, text, ..] = window.annotation_fields();
+    let shown = |window: &mut Window| {
+        ExportKind::ALL.map(|kind| {
+            window.choose(window.kind_select(), kind.key());
+            (kind, window.html().contains(notice))
+        })
+    };
+
+    window.type_into(start, "1");
+    window.type_into(text, "Build");
+    window.click(add);
+    assert!(!window.html().contains("No annotations yet"));
+    assert_eq!(
+        shown(&mut window),
+        ExportKind::ALL.map(|kind| (kind, false))
+    );
+
+    window.type_into(start, "1");
+    window.click(arrow);
+    window.click(add);
+    assert_eq!(
+        shown(&mut window),
+        ExportKind::ALL.map(|kind| (kind, matches!(kind, ExportKind::Mp4 | ExportKind::Gif)))
+    );
 }
 
 #[tokio::test]

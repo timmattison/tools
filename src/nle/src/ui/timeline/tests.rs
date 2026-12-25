@@ -976,6 +976,21 @@ fn the_label_of_an_annotation_row_is_its_first_line_that_is_not_blank() {
 }
 
 #[test]
+fn the_bar_of_a_highlight_shows_its_kind_and_its_place() {
+    let arrow = AnnotationMarker {
+        content: AnnotationPreset::ArrowPointer.content(String::new()),
+        ..annotation_marker(10.0, 5.0, "")
+    };
+    let row = bar_row(&arrow, fit_frame()).expect("a marker in the window");
+    assert_eq!((row.x, row.width), (200.0, 100.0));
+    assert_eq!(row.label, "Arrow: points left at row 1, column 2");
+    assert_eq!(
+        row.description,
+        "Annotation Arrow: points left at row 1, column 2 from 0:10.0 to 0:15.0"
+    );
+}
+
+#[test]
 fn an_annotation_row_is_clamped_to_the_window_and_is_at_least_2_pixels_wide() {
     let frame = fit_frame();
     // It ends after the right edge: 1,100 px to 1,200 px.

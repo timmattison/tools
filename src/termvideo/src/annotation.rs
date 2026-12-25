@@ -4,17 +4,126 @@
 //!
 //! The web export has the same rules in the JavaScript of its page
 //! (`AnnotationLayer` and `annotationOpacity` in `src/beta/src/export/web.rs`).
+//! Only the web export draws the highlights.
 
-use serde::{Deserialize, Serialize};
+use serde::{de, Deserialize, Deserializer, Serialize};
+use serde_json::Value;
 use unicode_width::UnicodeWidthChar;
 
 /// The number of columns from one tab stop to the next.
 const TAB_STOP: usize = 8;
 
+/// The key of a recording file that holds the highlight of an annotation.
+const HIGHLIGHT_KEY: &str = "highlight";
+/// The key of a recording file that holds the text of an annotation.
+const TEXT_KEY: &str = "text";
+
+/// An annotation of a recording: a text or a highlight that a player shows for a
+/// time.
+#[derive(Debug, Clone, Serialize)]
+#[serde(untagged)]
+pub enum Annotation {
+    /// Text over or beside the terminal.
+    Text(TextAnnotation),
+    /// A mark over a region of the terminal.
+    Highlight(HighlightAnnotation),
+}
+
+impl<'de> Deserialize<'de> for Annotation {
+    /// The key `highlight` selects the form. Thus the error of a bad key names
+    /// that key, and an untagged enum of serde gives no such error. The type of
+    /// `nle` has the same rules.
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let keys = Value::deserialize(deserializer)?;
+        let has = |key: &str| keys.get(key).is_some();
+        if has(HIGHLIGHT_KEY) && has(TEXT_KEY) {
+            return Err(de::Error::custom(format!(
+                "an annotation cannot hold a `{TEXT_KEY}` and a `{HIGHLIGHT_KEY}`: make two \
+                 annotations"
+            )));
+        }
+        if has(HIGHLIGHT_KEY) {
+            HighlightAnnotation::deserialize(keys).map(Self::Highlight)
+        } else {
+            TextAnnotation::deserialize(keys).map(Self::Text)
+        }
+        .map_err(de::Error::custom)
+    }
+}
+
+/// A mark over a region of the terminal from `start` for `duration` seconds. It
+/// holds no text.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HighlightAnnotation {
+    /// The time in seconds from the start of the recording.
+    pub start: f64,
+    /// How long the highlight shows, in seconds.
+    pub duration: f64,
+    /// The mark and its region.
+    pub highlight: Highlight,
+    /// How the highlight appears and goes away.
+    pub transition: AnnotationTransition,
+}
+
+/// The mark of a highlight and its region. Row 0 is the top row, and column 0
+/// is the left column. The last row and the last column are in the region.
+///
+/// Each color is a CSS `#rrggbb` string. `beta` does not check it, and it does
+/// not check that a region ends after its start.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum Highlight {
+    /// Each row outside the range is dim.
+    Rows {
+        /// The first row that is not dim.
+        first_row: u16,
+        /// The last row that is not dim.
+        last_row: u16,
+    },
+    /// A border around the region.
+    Box {
+        /// The top row of the region.
+        first_row: u16,
+        /// The bottom row of the region.
+        last_row: u16,
+        /// The left column of the region.
+        first_column: u16,
+        /// The right column of the region.
+        last_column: u16,
+        /// The color of the border.
+        color: String,
+    },
+    /// An arrow of a fixed length whose tip touches the edge of a cell.
+    Arrow {
+        /// The row of the cell.
+        row: u16,
+        /// The column of the cell.
+        column: u16,
+        /// The way that the arrow points.
+        direction: ArrowDirection,
+        /// The color of the arrow.
+        color: String,
+    },
+}
+
+/// The way that an arrow points.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ArrowDirection {
+    /// The arrow is below its cell.
+    Up,
+    /// The arrow is above its cell.
+    Down,
+    /// The arrow is to the right of its cell.
+    Left,
+    /// The arrow is to the left of its cell.
+    Right,
+}
+
 /// Text that a player shows over or beside the terminal from `start` for
 /// `duration` seconds.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Annotation {
+pub struct TextAnnotation {
     /// The time in seconds from the start of the recording.
     pub start: f64,
     /// How long the annotation shows, in seconds.
@@ -83,14 +192,19 @@ pub enum AnnotationTransition {
     },
 }
 
-/// The annotations that show, in the order of their draw.
+/// The text annotations that show, in the order of their draw. A highlight is not
+/// in the list, because a video and `beta play` do not draw it.
 ///
 /// An annotation whose start is below 0 or whose duration is not above 0 does
 /// not show. An overlay annotation comes after the annotations above and below
 /// the terminal, thus it goes over them.
-pub fn in_draw_order(annotations: &[Annotation]) -> Vec<Annotation> {
-    let mut shown: Vec<Annotation> = annotations
+pub fn in_draw_order(annotations: &[Annotation]) -> Vec<TextAnnotation> {
+    let mut shown: Vec<TextAnnotation> = annotations
         .iter()
+        .filter_map(|annotation| match annotation {
+            Annotation::Text(note) => Some(note),
+            Annotation::Highlight(_) => None,
+        })
         .filter(|note| note.start >= 0.0 && note.duration > 0.0)
         .cloned()
         .collect();
@@ -105,7 +219,7 @@ pub fn in_draw_order(annotations: &[Annotation]) -> Vec<Annotation> {
 /// the time of the annotation, 1 for an instant transition, and a ramp at each
 /// end for a fade. Each ramp lasts at most half the duration, thus each
 /// annotation reaches full opacity.
-pub fn opacity(annotation: &Annotation, time: f64) -> f64 {
+pub fn opacity(annotation: &TextAnnotation, time: f64) -> f64 {
     let end = annotation.start + annotation.duration;
     if !(annotation.start..end).contains(&time) {
         return 0.0;

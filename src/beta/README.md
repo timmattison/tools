@@ -156,21 +156,49 @@ chapter that starts less than 1 ms before the next one or before the end, and
 the export says how many chapters it skipped. A GIF has no chapters, and the
 export says so.
 
-A recording can also hold annotations: text that the HTML player, an MP4, and a
-GIF show over or beside the terminal for a time. An annotation above or below
-the terminal goes into a band. Each band keeps the height of its tallest
-annotation, thus the page does not move when an annotation appears, and the
-frame size of a video stays the same. An overlay annotation goes over the
-terminal, with the top-left corner of its box on a cell. A fade annotation
-fades in after its start and fades out before its end. Each fade lasts at most
-half the duration of the annotation, thus each annotation reaches full
-opacity. A long text wraps at the right edge of the terminal, between two words
-or after a hyphen in a word. `beta play` shows annotations too, by the rules of
+A recording can also hold annotations. Each annotation is a text or a highlight,
+and it shows for a time. Only the HTML player shows a highlight, by the rules of
+[Highlights in the HTML player](#highlights-in-the-html-player).
+
+The HTML player, an MP4, and a GIF show a text annotation over or beside the
+terminal. A text above or below the terminal goes into a band. Each band keeps
+the height of its tallest text, thus the page does not move when a text appears,
+and the frame size of a video stays the same. An overlay text goes over the
+terminal, with the top-left corner of its box on a cell. A fade text fades in
+after its start and fades out before its end. Each fade lasts at most half the
+duration of the text, thus each text reaches full opacity. A long text wraps at
+the right edge of the terminal, between two words or after a hyphen in a word.
+`beta play` shows the text annotations too, by the rules of
 [Annotations in `beta play`](#annotations-in-beta-play).
 
 The HTML player keeps its time running after the last event until the last
 annotation ends. The page of a recording with no annotation holds no annotation
-code.
+code. The page of a recording with annotations keeps the terminal at the columns
+and the rows of the recording. If the recording is wider than the page, the
+terminal gets a smaller font.
+
+### Highlights in the HTML player
+
+An annotation can hold a highlight of a region of the screen in place of a text.
+Only the HTML player draws the highlights. A video and `beta play` leave them out,
+and the report of `beta export video` says how many highlights are not in the
+video.
+
+- **Row range**: the rows of the range stay clear, and a dim area covers the other
+  rows: black, at an opacity of 0.6. Two row ranges at the same time each cover the
+  rows of the other one.
+- **Box**: a border of 2 px goes around the region, outside its cells.
+- **Arrow**: the tip touches the edge of its cell, and the arrow is outside the
+  cell. Its direction is the way that it points: an arrow with the direction `left`
+  is at the right of its cell. It is 3 cell heights long and 1 cell height wide.
+- **Layers**: a dim area is under each box and each arrow, and these are under each
+  text. Thus a dim area never makes another annotation dim.
+- **Outside the screen**: a row or a column outside the screen becomes the last
+  one.
+- **Fade**: a highlight fades as a text does. Each fade lasts at most half the
+  duration.
+
+### Annotations in a video
 
 A video draws the text of an annotation with the font of the terminal. A band
 makes the frame of a video higher. With `--resolution`, the video keeps the
@@ -239,8 +267,10 @@ stays on while a program writes.
 
 ### Annotations in `beta play`
 
-`beta play` draws each annotation in the cells of your terminal, on top of the
-screen of the recording. When the annotation ends, the cells under it come back.
+`beta play` draws each text annotation in the cells of your terminal, on top of
+the screen of the recording. When the annotation ends, the cells under it come
+back. In this section, an annotation is a text annotation, because `beta play`
+does not draw a highlight.
 
 - **Overlay**: the box starts at the row and the column of the annotation. A
   cell outside the recording becomes the last column or the last row.
@@ -264,13 +294,14 @@ The annotations stay correct after a pause, a seek, a change of speed, and a
 change of the size of your terminal. The playback continues after the last event
 until the last annotation ends, but not after the `duration` of the recording.
 
-For a recording that shows an annotation, `beta play` runs the output through
+For a recording that shows a text annotation, `beta play` runs the output through
 the terminal emulator of the video export, and it draws the cells of that
 emulator. Thus a sequence that is not in the cells, for example a window title
 or a hyperlink, does not get to your terminal. If your terminal is smaller than
 the recording, it shows only the top-left part, and `beta play` says so before
 the start. Such a recording can have at most 1,000,000 cells. For each other
-recording, `beta play` writes the recorded bytes directly.
+recording, also one that has only highlights, `beta play` writes the recorded
+bytes directly.
 
 The emulator does not do all that a real terminal does. Thus one annotation can
 change how the recording looks, and a video has the same limits. For example:
@@ -326,6 +357,12 @@ The recording format is JSON-based and compatible with asciinema v2 format struc
       "position": {"kind": "overlay", "row": 2, "column": 10},
       "style": {"background": "#ffd75f", "foreground": "#1e1e1e", "font_scale": 1.0, "corner_radius": 0.5},
       "transition": {"kind": "fade", "seconds": 0.25}
+    },
+    {
+      "start": 5.0,
+      "duration": 3.0,
+      "highlight": {"kind": "rows", "first_row": 5, "last_row": 10},
+      "transition": {"kind": "instant"}
     }
   ]
 }
@@ -339,10 +376,18 @@ Event types:
 label. `beta record` writes no chapters. The `nle` editor writes them, in time
 order. A file with no `chapters` key has no chapters.
 
-`annotations` is optional too. Each annotation has these keys:
+`annotations` is optional too. An annotation holds a text or a highlight. An
+annotation with the two keys `text` and `highlight` is an error. Each annotation
+has these keys:
 
 - `start` and `duration`: the time in seconds from the start of the recording,
-  and how long the text shows.
+  and how long the annotation shows.
+- `transition`: `{"kind": "instant"}`, or `{"kind": "fade", "seconds": S}` for
+  a fade in and a fade out of `S` seconds. Each fade lasts at most half the
+  `duration`.
+
+A text also has these keys:
+
 - `text`: the text. A line end in it starts a new line.
 - `position`: `{"kind": "above"}` or `{"kind": "below"}` for a band above or
   below the terminal, or `{"kind": "overlay", "row": R, "column": C}` for a box
@@ -354,9 +399,16 @@ order. A file with no `chapters` key has no chapters.
   `beta play` does not use these two keys. A
   video with a `background` that is not `#rrggbb` shows the text with no box,
   and a `foreground` that is not `#rrggbb` gives the text color of the theme.
-- `transition`: `{"kind": "instant"}`, or `{"kind": "fade", "seconds": S}` for
-  a fade in and a fade out of `S` seconds. Each fade lasts at most half the
-  `duration`.
+
+A highlight also has the key `highlight`, with one of these values. The first and
+the last row and column are in the region, and `color` is a CSS color:
+
+- `{"kind": "rows", "first_row": R, "last_row": R}` for a range of rows.
+- `{"kind": "box", "first_row": R, "last_row": R, "first_column": C, "last_column": C, "color": "#ff5555"}`
+  for a box around a range of rows and columns.
+- `{"kind": "arrow", "row": R, "column": C, "direction": "left", "color": "#ffd75f"}`
+  for an arrow that points at a cell. `direction` is `up`, `down`, `left`, or
+  `right`.
 
 `beta record` writes no annotations. The `nle` editor writes them, in the order
 of their start.

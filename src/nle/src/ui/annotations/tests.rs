@@ -8,10 +8,12 @@ use std::sync::{Arc, Once};
 use dioxus::prelude::*;
 use dioxus_core::{ElementId, Mutation};
 
-use super::{rows_of, AnnotationsPanel, Document, Form, PositionChoice, TransitionChoice};
+use super::{
+    rows_of, AnnotationsPanel, Document, Form, KindChoice, PositionChoice, TransitionChoice,
+};
 use crate::annotation::{
-    AnnotationId, AnnotationMarker, AnnotationPosition, AnnotationPreset, AnnotationTransition,
-    HexColor,
+    AnnotationContent, AnnotationId, AnnotationMarker, AnnotationPosition, AnnotationPreset,
+    AnnotationShape, AnnotationTransition, ArrowDirection, HexColor, Highlight,
 };
 use crate::editor::Edit;
 use crate::pipeline::FilterRegistry;
@@ -117,7 +119,7 @@ fn read_ignores_the_row_of_a_band_and_the_fade_of_an_instant_annotation() {
     form.transition = TransitionChoice::Instant;
     form.fade = "soon".into();
     let (_, _, content) = form.read().expect("good fields");
-    assert_eq!(content.position, AnnotationPosition::Below);
+    assert_eq!(content.text().position, AnnotationPosition::Below);
     assert_eq!(content.transition, AnnotationTransition::Instant);
 }
 
@@ -142,16 +144,24 @@ fn a_preset_sets_its_look_and_keeps_the_start_the_duration_and_the_text() {
     assert_eq!(form.fade, "0.25");
     // A band has no row and no column, so those fields keep their text.
     assert_eq!((form.row.as_str(), form.column.as_str()), ("1", "2"));
-    assert_eq!(form.start, "1:05");
-    assert_eq!(form.duration, "7");
-    assert_eq!(form.text, "  Hello\nthere  ");
-    assert_eq!(form.target, Some(marker));
+    assert_eq!(form.kind, KindChoice::Text);
+    let kept = |form: &Form| {
+        assert_eq!(form.start, "1:05");
+        assert_eq!(form.duration, "7");
+        assert_eq!(form.text, "  Hello\nthere  ");
+        assert_eq!(form.target, Some(marker.clone()));
+    };
+    kept(&form);
+    // An arrow has no text, but the form keeps it for a change back to a text.
+    form.apply_preset(AnnotationPreset::ArrowPointer);
+    assert_eq!(form.kind, KindChoice::Arrow);
+    kept(&form);
 }
 
 #[test]
 fn a_marker_goes_into_the_form_and_comes_back_out() {
     let mut content = AnnotationPreset::SubtitleBar.content("Line\nTwo".into());
-    content.style.background = HexColor::from_rgb(1, 2, 3);
+    content.text_mut().style.background = HexColor::from_rgb(1, 2, 3);
     content.transition = AnnotationTransition::Instant;
     let marker = AnnotationMarker {
         id: AnnotationId(2),
@@ -179,7 +189,7 @@ fn a_form_whose_target_the_project_does_not_hold_exactly_is_the_default_form() {
     assert_eq!(form.for_annotations(std::slice::from_ref(&marker)), form);
     assert_eq!(form.for_annotations(&[]), Form::default());
     let mut changed = marker;
-    changed.content.text = "B".into();
+    changed.content.text_mut().text = "B".into();
     assert_eq!(form.for_annotations(&[changed]), Form::default());
     // A form with no target stays as it is.
     assert_eq!(filled().for_annotations(&[]), filled());
@@ -275,24 +285,27 @@ fn root() -> Element {
     }
 }
 
-/// The input listeners of the panel in creation order: Start, Duration, Text,
-/// Position, Background, Text color, Font scale, Corner radius, Transition,
-/// Fade time, Row, and Column. The fields that a condition shows come last, so
-/// this order is not the page order.
+/// The input listeners of the open panel in creation order: Start, Duration,
+/// Kind, Transition, Fade time, Text, Position, Row, Column, Background, Text
+/// color, Font scale, and Corner radius. The fields that a condition shows come
+/// last, so this order is not the page order.
 const START: usize = 0;
 const DURATION: usize = 1;
-const TEXT: usize = 2;
-const INPUT_COUNT: usize = 12;
+const KIND: usize = 2;
+const TEXT: usize = 5;
+const INPUT_COUNT: usize = 13;
 
 /// A rendered panel that a test drives.
 struct Panel {
     dom: VirtualDom,
     /// The id of each click listener, in creation order.
     clicks: Vec<ElementId>,
-    /// The id of each input listener, in creation order.
+    /// The id of each input listener of the open panel, in creation order.
     inputs: Vec<ElementId>,
     /// The click listeners that the newest render created.
     newest_clicks: Vec<ElementId>,
+    /// The input listeners that the newest render created.
+    newest_inputs: Vec<ElementId>,
     outcomes: Outcomes,
     annotations: Markers,
     loaded: Loaded,
@@ -319,28 +332,32 @@ impl Panel {
             clicks: Vec::new(),
             inputs: Vec::new(),
             newest_clicks: Vec::new(),
+            newest_inputs: Vec::new(),
             outcomes,
             annotations,
             loaded,
         };
         panel.note_listeners(&edits);
+        panel.inputs.clone_from(&panel.newest_inputs);
         panel
     }
 
     /// Keeps the id of each new listener in `edits`.
     fn note_listeners(&mut self, edits: &[Mutation]) {
         let mut created_clicks = Vec::new();
+        let mut created_inputs = Vec::new();
         for edit in edits {
             if let Mutation::NewEventListener { name, id } = edit {
                 match name.as_str() {
                     "click" => created_clicks.push(*id),
-                    "input" => self.inputs.push(*id),
+                    "input" => created_inputs.push(*id),
                     _ => {}
                 }
             }
         }
         self.clicks.extend(&created_clicks);
         self.newest_clicks = created_clicks;
+        self.newest_inputs = created_inputs;
     }
 
     fn render(&mut self) {
@@ -369,10 +386,18 @@ impl Panel {
         self.render();
     }
 
-    /// The input at `index` of the creation order.
+    /// The input at `index` of the creation order of the open panel.
     fn field(&self, index: usize) -> ElementId {
         assert_eq!(self.inputs.len(), INPUT_COUNT, "{:?}", self.inputs);
         self.inputs[index]
+    }
+
+    /// Selects the kind with the value `kind` in a panel that shows the fields
+    /// of a text. Gives the inputs of the fields of that kind, in the order of
+    /// their creation.
+    fn select_kind(&mut self, kind: &str) -> Vec<ElementId> {
+        self.type_into(self.field(KIND), kind);
+        self.newest_inputs.clone()
     }
 
     /// The Add Annotation button, which is also the Save Annotation button.
@@ -436,7 +461,7 @@ impl Panel {
         self.annotations
             .borrow()
             .iter()
-            .map(|marker| (marker.id, marker.content.text.clone()))
+            .map(|marker| (marker.id, marker.content.text().text.clone()))
             .collect()
     }
 }
@@ -709,5 +734,241 @@ fn an_undo_of_a_drag_does_not_give_back_a_time_that_a_person_typed_before_the_dr
     let saved = panel.annotations.borrow()[0].clone();
     assert_eq!(saved.start.get(), 10.0);
     assert_eq!(saved.duration.get(), 5.0);
-    assert_eq!(saved.content.text, "Typed");
+    assert_eq!(saved.content.text().text, "Typed");
+}
+
+/// A color that no preset has.
+const RED: HexColor = HexColor::from_rgb(0xff, 0x55, 0x55);
+
+/// One highlight of each kind.
+const HIGHLIGHTS: [Highlight; 3] = [
+    Highlight::Rows {
+        first_row: 5,
+        last_row: 10,
+    },
+    Highlight::Box {
+        first_row: 2,
+        last_row: 6,
+        first_column: 4,
+        last_column: 30,
+        color: RED,
+    },
+    Highlight::Arrow {
+        row: 3,
+        column: 12,
+        direction: ArrowDirection::Up,
+        color: RED,
+    },
+];
+
+/// The marker of `highlight` from 1 s for 2 s, with a fade.
+fn highlight_marker(highlight: Highlight) -> AnnotationMarker {
+    AnnotationMarker {
+        id: AnnotationId(1),
+        start: seconds(1.0),
+        duration: seconds(2.0),
+        content: AnnotationContent {
+            shape: AnnotationShape::Highlight { highlight },
+            transition: AnnotationTransition::Fade { seconds: 0.5 },
+        },
+    }
+}
+
+#[test]
+fn the_list_shows_the_kind_and_the_place_of_each_highlight() {
+    for (highlight, kind, place) in [
+        (HIGHLIGHTS[0], "Row range", "rows 5 to 10"),
+        (HIGHLIGHTS[1], "Box", "rows 2 to 6, columns 4 to 30"),
+        (HIGHLIGHTS[2], "Arrow", "points up at row 3, column 12"),
+    ] {
+        let mut panel = Panel::open();
+        panel.apply(Edit::AddAnnotation {
+            annotation: highlight_marker(highlight),
+        });
+        let page = panel.html();
+        for expected in [
+            format!(r#"<span class="annotation-text">{kind}</span>"#),
+            format!(r#"<span class="annotation-place">{place}</span>"#),
+        ] {
+            assert!(page.contains(&expected), "{expected}: {page}");
+        }
+    }
+}
+
+#[test]
+fn a_highlight_goes_into_the_form_and_comes_back_out() {
+    let arrows = [
+        ArrowDirection::Down,
+        ArrowDirection::Left,
+        ArrowDirection::Right,
+    ]
+    .map(|direction| Highlight::Arrow {
+        row: 7,
+        column: 8,
+        direction,
+        color: RED,
+    });
+    for highlight in HIGHLIGHTS.into_iter().chain(arrows) {
+        let marker = highlight_marker(highlight);
+        let form = Form::from_marker(&marker);
+        assert_eq!(form.target, Some(marker.clone()));
+        assert_eq!(
+            form.read(),
+            Ok((marker.start, marker.duration, marker.content))
+        );
+    }
+}
+
+#[test]
+fn the_arrow_pointer_preset_adds_its_arrow() {
+    let mut panel = Panel::open();
+    panel.click(panel.preset_button(2));
+    panel.type_into(panel.field(START), "4");
+    panel.click(panel.add_button());
+    assert_eq!(panel.outcomes(), vec![Ok(())]);
+    let added = panel.annotations.borrow()[0].clone();
+    assert_eq!(
+        added.content,
+        AnnotationPreset::ArrowPointer.content(String::new())
+    );
+    assert_eq!((added.start.get(), added.duration.get()), (4.0, 3.0));
+}
+
+/// The label of each field of `page`, in the order of the page.
+fn field_labels(page: &str) -> Vec<&str> {
+    page.split(r#"<label class="annotation-field">"#)
+        .skip(1)
+        .filter_map(|field| field.split('<').next())
+        .collect()
+}
+
+#[test]
+fn the_form_shows_only_the_fields_of_its_kind() {
+    let text: &[&str] = &[
+        "Text",
+        "Position",
+        "Row",
+        "Column",
+        "Background",
+        "Text color",
+        "Font scale",
+        "Corner radius",
+    ];
+    let boxed: &[&str] = &[
+        "First row",
+        "Last row",
+        "First column",
+        "Last column",
+        "Color",
+    ];
+    let arrow: &[&str] = &["Row", "Column", "Direction", "Color"];
+    for (kind, fields) in [
+        ("text", text),
+        ("rows", &["First row", "Last row"]),
+        ("box", boxed),
+        ("arrow", arrow),
+    ] {
+        let mut panel = Panel::open();
+        panel.select_kind(kind);
+        let expected = [
+            &["Start", "Duration", "Kind"],
+            fields,
+            &["Transition", "Fade time"],
+        ]
+        .concat();
+        assert_eq!(field_labels(&panel.html()), expected, "{kind}");
+    }
+}
+
+#[test]
+fn the_fields_of_each_kind_make_its_highlight() {
+    let [rows, boxed, arrow] = HIGHLIGHTS;
+    let red = RED.to_css();
+    for (kind, values, highlight) in [
+        ("rows", vec!["5", "10"], rows),
+        ("box", vec!["2", "6", "4", "30", red.as_str()], boxed),
+        ("arrow", vec!["3", "12", "up", red.as_str()], arrow),
+    ] {
+        let mut panel = Panel::open();
+        let fields = panel.select_kind(kind);
+        assert_eq!(fields.len(), values.len(), "{kind}");
+        for (field, value) in fields.into_iter().zip(values) {
+            panel.type_into(field, value);
+        }
+        panel.type_into(panel.field(START), "4");
+        panel.click(panel.add_button());
+        assert_eq!(panel.outcomes(), vec![Ok(())], "{kind}");
+        let added = panel.annotations.borrow()[0].content.shape.clone();
+        assert_eq!(added, AnnotationShape::Highlight { highlight });
+    }
+}
+
+#[test]
+fn a_bad_field_of_a_highlight_adds_nothing_and_sends_its_message() {
+    for (kind, field, value, message) in [
+        (
+            "rows",
+            0,
+            "x",
+            "the first row \"x\" is not a whole number from 0 to 65535",
+        ),
+        (
+            "rows",
+            1,
+            "-1",
+            "the last row \"-1\" is not a whole number from 0 to 65535",
+        ),
+        (
+            "box",
+            2,
+            "",
+            "the first column \"\" is not a whole number from 0 to 65535",
+        ),
+        (
+            "box",
+            3,
+            "1",
+            "the first column 2 is after the last column 1",
+        ),
+        ("arrow", 3, "red", "the color \"red\" is not #rrggbb"),
+    ] {
+        let mut panel = Panel::open();
+        let fields = panel.select_kind(kind);
+        panel.type_into(fields[field], value);
+        panel.type_into(panel.field(START), "4");
+        panel.click(panel.add_button());
+        assert_eq!(panel.outcomes(), vec![Err(format!("{FAILED}: {message}"))]);
+        assert!(panel.annotations.borrow().is_empty(), "{message}");
+    }
+}
+
+#[test]
+fn an_edit_of_a_highlight_changes_it_and_a_remove_deletes_it() {
+    let mut panel = Panel::open();
+    panel.apply(Edit::AddAnnotation {
+        annotation: highlight_marker(HIGHLIGHTS[0]),
+    });
+    let [edit, remove] = panel.newest_clicks[..] else {
+        panic!("the buttons Edit and Remove: {:?}", panel.newest_clicks)
+    };
+    panel.click(edit);
+    // The form of a text goes away, and the two fields of a row range come.
+    let [_, last_row] = panel.newest_inputs[..] else {
+        panic!("the fields of a row range: {:?}", panel.newest_inputs)
+    };
+    panel.type_into(last_row, "8");
+    panel.click(panel.add_button());
+    let changed = Highlight::Rows {
+        first_row: 5,
+        last_row: 8,
+    };
+    assert_eq!(
+        *panel.annotations.borrow(),
+        [highlight_marker(changed)],
+        "the save keeps the times and the fade"
+    );
+
+    panel.click(remove);
+    assert!(panel.annotations.borrow().is_empty());
+    assert_eq!(panel.outcomes(), vec![Ok(()), Ok(())]);
 }

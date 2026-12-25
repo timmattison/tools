@@ -15,7 +15,7 @@ use rustix::process::{test_kill_process, Pid};
 use tempfile::TempDir;
 use termstate::TerminalTheme;
 use termvideo::annotation::{
-    Annotation, AnnotationPosition, AnnotationStyle, AnnotationTransition,
+    Annotation, AnnotationPosition, AnnotationStyle, AnnotationTransition, TextAnnotation,
 };
 use termvideo::{
     export_video, Area, Canvas, Color, Event, EventType, Frame, FrameHook, Resolution, Settings,
@@ -92,7 +92,7 @@ fn output(time: f64, data: &str) -> Event {
 
 /// An annotation of the text `note` at `position`, for the first second.
 fn note(position: AnnotationPosition) -> Annotation {
-    Annotation {
+    Annotation::Text(TextAnnotation {
         start: 0.0,
         duration: 1.0,
         text: "note".to_string(),
@@ -104,7 +104,7 @@ fn note(position: AnnotationPosition) -> Annotation {
             corner_radius: 0.0,
         },
         transition: AnnotationTransition::Instant,
-    }
+    })
 }
 
 /// Exports a recording of 1 s into `dir` with a fake `ffmpeg` that runs

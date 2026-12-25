@@ -1,7 +1,8 @@
-//! An annotation is text that a player shows over or beside the terminal for a
-//! time.
+//! An annotation is a text or a highlight that a player shows over or beside
+//! the terminal for a time.
 
-use serde::{Deserialize, Serialize};
+use serde::{de, Deserialize, Deserializer, Serialize};
+use serde_json::Value;
 
 use crate::types::Seconds;
 
@@ -71,7 +72,7 @@ impl From<HexColor> for String {
     }
 }
 
-/// Where an annotation goes. `Above` and `Below` are a band outside the
+/// Where the text of an annotation goes. `Above` and `Below` are a band outside the
 /// terminal. `Overlay` puts the top-left corner of the text box on a cell. Row
 /// 0 is the top row, and column 0 is the left column.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -90,7 +91,7 @@ pub enum AnnotationPosition {
     },
 }
 
-/// How an annotation looks.
+/// How the text of an annotation looks.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AnnotationStyle {
     /// The color of the box.
@@ -122,15 +123,149 @@ pub enum AnnotationTransition {
     },
 }
 
-/// What an annotation shows and how.
+/// The text of a text annotation, with its place and its look.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct AnnotationContent {
+pub struct AnnotationText {
     /// The text of the annotation.
     pub text: String,
-    /// Where the annotation goes.
+    /// Where the text goes.
     pub position: AnnotationPosition,
-    /// How the annotation looks.
+    /// How the text looks.
     pub style: AnnotationStyle,
+}
+
+/// The way that an arrow points.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ArrowDirection {
+    /// The arrow is below its cell.
+    Up,
+    /// The arrow is above its cell.
+    Down,
+    /// The arrow is to the right of its cell.
+    Left,
+    /// The arrow is to the left of its cell.
+    Right,
+}
+
+/// A mark over a region of the terminal. It holds no text. Row 0 is the top
+/// row, and column 0 is the left column. The last row and the last column are
+/// in the region.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum Highlight {
+    /// Each row outside the range is dim.
+    Rows {
+        /// The first row that is not dim.
+        first_row: u16,
+        /// The last row that is not dim.
+        last_row: u16,
+    },
+    /// A border around the region.
+    Box {
+        /// The top row of the region.
+        first_row: u16,
+        /// The bottom row of the region.
+        last_row: u16,
+        /// The left column of the region.
+        first_column: u16,
+        /// The right column of the region.
+        last_column: u16,
+        /// The color of the border.
+        color: HexColor,
+    },
+    /// An arrow of a fixed length whose tip touches the edge of a cell.
+    Arrow {
+        /// The row of the cell.
+        row: u16,
+        /// The column of the cell.
+        column: u16,
+        /// The way that the arrow points.
+        direction: ArrowDirection,
+        /// The color of the arrow.
+        color: HexColor,
+    },
+}
+
+impl Highlight {
+    /// Check that the region does not end before it starts: its rows first,
+    /// then its columns.
+    fn check(&self) -> Result<(), String> {
+        let ordered = |what: &str, first: u16, last: u16| {
+            if first > last {
+                return Err(format!(
+                    "the first {what} {first} is after the last {what} {last}"
+                ));
+            }
+            Ok(())
+        };
+        match *self {
+            Self::Rows {
+                first_row,
+                last_row,
+            } => ordered("row", first_row, last_row),
+            Self::Box {
+                first_row,
+                last_row,
+                first_column,
+                last_column,
+                ..
+            } => {
+                ordered("row", first_row, last_row)?;
+                ordered("column", first_column, last_column)
+            }
+            Self::Arrow { .. } => Ok(()),
+        }
+    }
+}
+
+/// The key that holds a highlight in the file form of an annotation.
+const HIGHLIGHT_KEY: &str = "highlight";
+/// The key that holds the text in the file form of an annotation.
+const TEXT_KEY: &str = "text";
+
+/// What an annotation shows. In a file, a text has the keys of
+/// `AnnotationText`, and a highlight has the one key `highlight`.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum AnnotationShape {
+    /// A text over or beside the terminal.
+    Text(AnnotationText),
+    /// A mark over a region of the terminal.
+    Highlight {
+        /// The mark and its region.
+        highlight: Highlight,
+    },
+}
+
+impl<'de> Deserialize<'de> for AnnotationShape {
+    /// The key `highlight` selects the form. Thus the error of a bad key names
+    /// that key, and an untagged enum of serde gives no such error. A highlight
+    /// with a text is an error, because a save would lose the text.
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let mut keys = Value::deserialize(deserializer)?;
+        if keys.get(HIGHLIGHT_KEY).is_some() && keys.get(TEXT_KEY).is_some() {
+            return Err(de::Error::custom(format!(
+                "an annotation cannot hold a `{TEXT_KEY}` and a `{HIGHLIGHT_KEY}`: make two \
+                 annotations"
+            )));
+        }
+        match keys.get_mut(HIGHLIGHT_KEY).map(Value::take) {
+            Some(highlight) => {
+                Highlight::deserialize(highlight).map(|highlight| Self::Highlight { highlight })
+            }
+            None => AnnotationText::deserialize(keys).map(Self::Text),
+        }
+        .map_err(de::Error::custom)
+    }
+}
+
+/// What an annotation shows, and how it appears and goes away.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AnnotationContent {
+    /// What the annotation shows.
+    #[serde(flatten)]
+    pub shape: AnnotationShape,
     /// How the annotation appears and goes away.
     pub transition: AnnotationTransition,
 }
@@ -163,15 +298,11 @@ pub struct Annotation {
     pub content: AnnotationContent,
 }
 
-impl AnnotationContent {
-    /// Check the rules of an annotation, in order: the text holds a character
-    /// that is not white space; the font scale is from `MIN_FONT_SCALE` to
-    /// `MAX_FONT_SCALE`; the corner radius is from 0 to `MAX_CORNER_RADIUS`; a
-    /// fade lasts more than 0 s.
-    ///
-    /// # Errors
-    /// Returns a message for the first broken rule.
-    pub fn check(&self) -> Result<(), String> {
+impl AnnotationText {
+    /// Check the rules of a text, in order: it holds a character that is not
+    /// white space; the font scale is from `MIN_FONT_SCALE` to
+    /// `MAX_FONT_SCALE`; the corner radius is from 0 to `MAX_CORNER_RADIUS`.
+    fn check(&self) -> Result<(), String> {
         if self.text.trim().is_empty() {
             return Err("the text is empty".to_string());
         }
@@ -182,6 +313,21 @@ impl AnnotationContent {
         let radius = self.style.corner_radius;
         if !(0.0..=MAX_CORNER_RADIUS).contains(&radius) {
             return Err(format!("the corner radius {radius} is not from 0 to 2"));
+        }
+        Ok(())
+    }
+}
+
+impl AnnotationContent {
+    /// Check the rules of an annotation, in order: the rules of its text, or
+    /// of the region of its highlight; a fade lasts more than 0 s.
+    ///
+    /// # Errors
+    /// Returns a message for the first broken rule.
+    pub fn check(&self) -> Result<(), String> {
+        match &self.shape {
+            AnnotationShape::Text(text) => text.check()?,
+            AnnotationShape::Highlight { highlight } => highlight.check()?,
         }
         if let AnnotationTransition::Fade { seconds } = self.transition {
             // A NaN fails the comparison too.
@@ -201,21 +347,26 @@ const CALLOUT_FOREGROUND: HexColor = HexColor::from_rgb(0x1e, 0x1e, 0x1e);
 const SUBTITLE_BACKGROUND: HexColor = HexColor::from_rgb(0, 0, 0);
 /// The white text of the subtitle bar.
 const SUBTITLE_FOREGROUND: HexColor = HexColor::from_rgb(0xff, 0xff, 0xff);
+/// The color of the arrow pointer: the yellow of the callout box.
+const ARROW_COLOR: HexColor = CALLOUT_BACKGROUND;
 /// The length of the fade of each preset.
 const PRESET_FADE_SECONDS: f64 = 0.25;
 
-/// A starting point for an annotation: a position, a style, and a transition.
+/// A starting point for an annotation: the look of a text with its position, or
+/// a highlight, and a transition.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AnnotationPreset {
     /// A yellow box over the terminal.
     CalloutBox,
     /// A black band below the terminal.
     SubtitleBar,
+    /// A yellow arrow that points at a cell from the right.
+    ArrowPointer,
 }
 
 impl AnnotationPreset {
     /// Each preset, in the order that a list shows them.
-    pub const ALL: [Self; 2] = [Self::CalloutBox, Self::SubtitleBar];
+    pub const ALL: [Self; 3] = [Self::CalloutBox, Self::SubtitleBar, Self::ArrowPointer];
 
     /// The name of the preset for a person.
     #[must_use]
@@ -223,17 +374,19 @@ impl AnnotationPreset {
         match self {
             Self::CalloutBox => "Callout box",
             Self::SubtitleBar => "Subtitle bar",
+            Self::ArrowPointer => "Arrow pointer",
         }
     }
 
-    /// The content of an annotation with this preset and `text`.
+    /// The content of an annotation with this preset and `text`. The arrow
+    /// pointer is a highlight, which holds no text, thus it drops `text`.
     #[must_use]
     pub fn content(self, text: String) -> AnnotationContent {
         let transition = AnnotationTransition::Fade {
             seconds: PRESET_FADE_SECONDS,
         };
-        match self {
-            Self::CalloutBox => AnnotationContent {
+        let shape = match self {
+            Self::CalloutBox => AnnotationShape::Text(AnnotationText {
                 text,
                 position: AnnotationPosition::Overlay { row: 1, column: 2 },
                 style: AnnotationStyle {
@@ -242,9 +395,8 @@ impl AnnotationPreset {
                     font_scale: 1.0,
                     corner_radius: 0.5,
                 },
-                transition,
-            },
-            Self::SubtitleBar => AnnotationContent {
+            }),
+            Self::SubtitleBar => AnnotationShape::Text(AnnotationText {
                 text,
                 position: AnnotationPosition::Below,
                 style: AnnotationStyle {
@@ -253,8 +405,35 @@ impl AnnotationPreset {
                     font_scale: 1.25,
                     corner_radius: 0.0,
                 },
-                transition,
+            }),
+            Self::ArrowPointer => AnnotationShape::Highlight {
+                highlight: Highlight::Arrow {
+                    row: 1,
+                    column: 2,
+                    direction: ArrowDirection::Left,
+                    color: ARROW_COLOR,
+                },
             },
+        };
+        AnnotationContent { shape, transition }
+    }
+}
+
+#[cfg(test)]
+impl AnnotationContent {
+    /// The text of an annotation that a test made with a text.
+    pub(crate) fn text(&self) -> &AnnotationText {
+        match &self.shape {
+            AnnotationShape::Text(text) => text,
+            AnnotationShape::Highlight { highlight } => panic!("not a text: {highlight:?}"),
+        }
+    }
+
+    /// The text of an annotation that a test made with a text, to change it.
+    pub(crate) fn text_mut(&mut self) -> &mut AnnotationText {
+        match &mut self.shape {
+            AnnotationShape::Text(text) => text,
+            AnnotationShape::Highlight { highlight } => panic!("not a text: {highlight:?}"),
         }
     }
 }

@@ -137,11 +137,12 @@ struct Player {
     drawn_time: f64,
     /// The index of the first event that no draw read.
     next_event: usize,
-    /// The screen of a recording that has annotations. `None` gives a
+    /// The screen of a recording that shows a text annotation. `None` gives a
     /// recording whose raw bytes go to the terminal.
     annotated: Option<AnnotatedScreen>,
-    /// The time when the last annotation ends, or the duration of the recording
-    /// when that is earlier. It is 0 for a recording with no annotation.
+    /// The time when the last text annotation ends, or the duration of the
+    /// recording when that is earlier. It is 0 for a recording with no text
+    /// annotation.
     annotations_end: f64,
 }
 
@@ -151,7 +152,8 @@ impl Player {
     ///
     /// # Errors
     ///
-    /// Returns an error when the recording has annotations and is too large.
+    /// Returns an error when the recording shows a text annotation and is too
+    /// large.
     fn new(recording: Recording, speed: f64, is_paused: bool, viewer: (u16, u16)) -> Result<Self> {
         let annotated = AnnotatedScreen::new(&recording, viewer)?;
         let annotations_end = annotated
@@ -171,7 +173,7 @@ impl Player {
     }
 
     /// Lays the playback out again for a terminal of `viewer` columns and rows.
-    /// A recording with no annotation has no layout.
+    /// A recording with no text annotation has no layout.
     fn resize(&mut self, viewer: (u16, u16)) {
         if let Some(screen) = &mut self.annotated {
             screen.resize(viewer);
@@ -234,13 +236,13 @@ impl Player {
     }
 
     /// Tells if the last draw showed the end of the recording: no event comes
-    /// after it, and no annotation shows after it.
+    /// after it, and no text annotation shows after it.
     fn is_at_end(&self) -> bool {
         self.next_event >= self.recording.events.len() && self.drawn_time >= self.annotations_end
     }
 
     /// Tells if the terminal of the viewer cuts off a part of the recording. The
-    /// raw bytes of a recording with no annotation go to each terminal.
+    /// raw bytes of a recording with no text annotation go to each terminal.
     fn is_cut_off(&self) -> bool {
         self.annotated
             .as_ref()
