@@ -4,12 +4,10 @@
 //! proves nothing about the guard. Each fixture gives a list of its own, and one
 //! test runs the guard on the real files with a crate that breaks the rule.
 
-mod support;
-
 use std::fs;
 
+use crate::support::repository_root;
 use repo_guards::bundled_c::{violations, BundledCError, Violation, BUNDLED_C_CRATES};
-use support::repository_root;
 
 /// The listed crate of the fixtures.
 const LISTED: [&str; 1] = ["zlib-sys"];

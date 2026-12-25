@@ -20,11 +20,6 @@
 //! Parallel safety: the fixture and its target directory live in one
 //! `tempfile::TempDir`. No function here sets a variable in its own process.
 
-#![allow(
-    dead_code,
-    reason = "each test binary that holds this module uses a different part of it"
-)]
-
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};

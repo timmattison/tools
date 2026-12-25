@@ -16,12 +16,10 @@
 //! banned path by the name of the crate and the path of the item. The stand-in
 //! is thus enough, and the fixture builds in seconds without a registry.
 
-mod support;
-
 use std::collections::BTreeSet;
 use std::sync::OnceLock;
 
-use support::{expected_bans, quiet_files, Form, Package, METHODS_LINT, TYPES_LINT};
+use crate::support::{expected_bans, quiet_files, Form, Package, METHODS_LINT, TYPES_LINT};
 
 /// The source of the stand-in crate.
 const STAND_IN: &str = "pub struct Clipboard;\n\nimpl Clipboard {\n    pub fn new() -> Result<Self, String> {\n        Ok(Self)\n    }\n}\n";
@@ -83,7 +81,7 @@ const PACKAGES: &[Package] = &[
 /// Runs clippy on the fixture one time for all of the tests.
 fn ban_diagnostics() -> &'static BTreeSet<(String, String)> {
     static RESULT: OnceLock<BTreeSet<(String, String)>> = OnceLock::new();
-    RESULT.get_or_init(|| support::run_clippy(PACKAGES, FORMS))
+    RESULT.get_or_init(|| crate::support::run_clippy(PACKAGES, FORMS))
 }
 
 #[test]

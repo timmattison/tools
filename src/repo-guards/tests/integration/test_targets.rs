@@ -5,15 +5,13 @@
 //!
 //! Parallel safety: each fixture is in a temporary directory of its own.
 
-mod support;
-
 use std::path::PathBuf;
 
+use crate::support::{repository_root, write};
 use repo_guards::test_targets::{
     audit, audit_with, AllowedPackage, Fault, Offender, Report, TestTargetsError,
     ALLOWED_SPLIT_TESTS,
 };
-use support::{repository_root, write};
 use tempfile::TempDir;
 
 /// The member of each fixture.

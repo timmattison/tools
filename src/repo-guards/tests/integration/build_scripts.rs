@@ -12,17 +12,15 @@
 //! Parallel safety: each fixture repository and each target directory is in a
 //! temporary directory of its own.
 
-mod support;
-
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::support::{isolated_cargo, repository_root, write};
 use gitscratch::testing::TestRepo;
 use repo_guards::build_scripts::{
     audit, audit_with, AllowedScript, BuildScriptsError, Report, RECORD_FILE,
 };
 use serde_json::Value;
-use support::{isolated_cargo, repository_root, write};
 use tempfile::TempDir;
 use toml::Table;
 use walkdir::WalkDir;

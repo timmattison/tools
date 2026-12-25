@@ -21,7 +21,7 @@ When a build misses the cache, read the exceptions and [the other misses](#misse
 ## The guards
 
 - `repo_guards::build_scripts` (`src/repo-guards/src/build_scripts.rs`) reads the targets of `cargo metadata`. It refuses a build script in a package that `ALLOWED_BUILD_SCRIPTS` does not name. It also refuses an entry of that list whose package has no build script, and an entry with no record in this file.
-- `src/repo-guards/tests/build_scripts.rs` builds `buildinfo` in a fixture repository. The output of its build script must be the same at two commits and in two checkouts in a dev build. A release build must name the commit.
+- `src/repo-guards/tests/integration/build_scripts.rs` builds `buildinfo` in a fixture repository. The output of its build script must be the same at two commits and in two checkouts in a dev build. A release build must name the commit.
 - `repo_guards::bundled_c` (`src/repo-guards/src/bundled_c.rs`) reads the root `Cargo.toml` and `Cargo.lock`. It refuses a crate of `BUNDLED_C_CRATES` that has no `debug = false` of its own, and an entry that `Cargo.lock` does not hold. The list is empty. The guard cannot find a crate that belongs in the list. Only the proof with two worktrees finds it.
 
 ## Recorded exceptions

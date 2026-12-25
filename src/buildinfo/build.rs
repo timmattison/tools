@@ -9,7 +9,7 @@
 //! cargo compile most of the workspace again after each commit. A dev build and
 //! a test build get the fixed stamp "dev", and they watch no file of git.
 //! `docs/build-cache.md` holds the rule and the cost of the release stamp.
-//! `src/repo-guards/tests/build_scripts.rs` holds the tests of both stamps.
+//! `src/repo-guards/tests/integration/build_scripts.rs` holds the tests of both stamps.
 //!
 //! The git directory is discovered dynamically using `git rev-parse --git-dir`,
 //! which works correctly in both regular repositories and git worktrees.

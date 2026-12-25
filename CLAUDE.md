@@ -597,7 +597,7 @@ constructor or states an exemption at its site. It does not prove three things:
 
 - `clippy.toml` `disallowed-methods` — a raw `Command::new`,
   `tokio::process::Command::new` or `CommandBuilder::new` fails the build
-- `src/repo-guards/tests/pre_commit_hook.rs` — no cargo command of the hook, of
+- `src/repo-guards/tests/integration/pre_commit_hook.rs` — no cargo command of the hook, of
   the `scripts/rust-checks.sh` that the hook starts, or of `test.sh`, and no
   `claude` command of the `scripts/plugin-checks.sh` that the hook starts, sees
   a `GIT_` variable, under a fake program that writes its environment to a file.
@@ -760,7 +760,7 @@ nothing is reported, so a stale entry fails too. The list holds eight entries:
   "The Ban" fail the build
 - `repo_guards::alternate_screen` (`src/repo-guards/src/alternate_screen.rs`) —
   no file cargo compiles names a listed identifier or holds an entry sequence,
-  other than the exempt ones. `src/repo-guards/tests/alternate_screen.rs` holds
+  other than the exempt ones. `src/repo-guards/tests/integration/alternate_screen.rs` holds
   one fixture for each syntactic form, and one test that audits this workspace
 
 ### Tools Currently Using altscreen
@@ -884,12 +884,12 @@ that finds no owner proves nothing.
 
 - `clippy.toml` `disallowed-types` and `disallowed-methods` — a use of
   `arboard::Clipboard` outside `sysclip` fails the build.
-  `src/repo-guards/tests/arboard_ban.rs` runs clippy on a fixture of each form
+  `src/repo-guards/tests/integration/arboard_ban.rs` runs clippy on a fixture of each form
   and reads the real `clippy.toml`.
 - `repo_guards::dependency_wall::CLIPBOARD`
   (`src/repo-guards/src/dependency_wall.rs`) — no workspace member other than
   `sysclip` depends on `arboard`.
-  `src/repo-guards/tests/dependency_wall.rs` holds one fixture for each kind of
+  `src/repo-guards/tests/integration/dependency_wall.rs` holds one fixture for each kind of
   dependency and one for the rename, and one test that audits this workspace.
 
 ### Crates Currently Using sysclip
@@ -962,7 +962,7 @@ A test gives a fake `ffmpeg` in `Settings::ffmpeg`, thus it does not change the
 - `repo_guards::dependency_wall::VIDEO_FRAME`
   (`src/repo-guards/src/dependency_wall.rs`) — no workspace member other than
   `termvideo` depends on `ab_glyph` or on `imageproc`.
-  `src/repo-guards/tests/dependency_wall.rs` holds one fixture for each kind of
+  `src/repo-guards/tests/integration/dependency_wall.rs` holds one fixture for each kind of
   dependency on each package, and one test that audits this workspace.
 
 ### Tools Currently Using termvideo
@@ -1130,7 +1130,7 @@ states its exemption in the same way.
 
 - `clippy.toml` `disallowed-methods` — a direct registration outside
   `stopsignals` fails the build, and a raw call of `stopsignals::iterator` fails
-  too. `src/repo-guards/tests/stop_signal_ban.rs` runs clippy on a fixture of
+  too. `src/repo-guards/tests/integration/stop_signal_ban.rs` runs clippy on a fixture of
   each banned function and of each syntactic form, and it reads the real
   `clippy.toml`.
 - `repo_guards::clippy_superset` — a crate with a `clippy.toml` of its own, such
@@ -1254,7 +1254,7 @@ code.
 ### Guards Enforcing This
 
 - `repo_guards::wait_bounds` (`src/repo-guards/src/wait_bounds.rs`) — no wait of
-  a test has a time limit below 60 s. `src/repo-guards/tests/wait_bounds.rs`
+  a test has a time limit below 60 s. `src/repo-guards/tests/integration/wait_bounds.rs`
   holds one fixture for each form, and one test that audits this workspace.
 
 ### Crates Currently Using testwait
@@ -1300,7 +1300,7 @@ the cost of the release stamp.
 
 The build script of `buildinfo` reads the profile from `PROFILE`, which cargo
 sets to `release` for the release profile and for each profile that inherits
-from it. `src/repo-guards/tests/build_scripts.rs` builds both stamps in a
+from it. `src/repo-guards/tests/integration/build_scripts.rs` builds both stamps in a
 fixture repository.
 
 A test that reads a version line accepts `dev` as the hash, and it never
@@ -1437,7 +1437,7 @@ cargo build --config 'profile.dev.package.<name>.debug="full"'
   profile with no `debug` setting fails too, because cargo then gives full
   debug info. The guard does not read a cargo config file, an environment
   variable, or a custom profile.
-- `src/repo-guards/tests/dev_profile.rs` also holds the lower limit. It builds
+- `src/repo-guards/tests/integration/dev_profile.rs` also holds the lower limit. It builds
   a small fixture with the `[profile]` section of the root manifest, and the
   backtrace of a panic must give the file and the line in a dependency and in a
   workspace crate. Thus `debug = 0` fails.
@@ -1487,7 +1487,7 @@ It does not include `CARGO_MANIFEST_DIR`.
   each entry has a build script, and each entry has its record in
   `docs/build-cache.md`. The guard reads `cargo metadata`, so a script with a
   different file name is found too. It does not read the output of a script.
-- `src/repo-guards/tests/build_scripts.rs` also builds `buildinfo` in a fixture
+- `src/repo-guards/tests/integration/build_scripts.rs` also builds `buildinfo` in a fixture
   repository, at two commits and in two checkouts. The output of the build script
   must be the same in a dev build, and a release build must name the commit.
 - `repo_guards::bundled_c` (`src/repo-guards/src/bundled_c.rs`) — each crate of
@@ -1582,12 +1582,12 @@ deletes that file must run the guard too.
 
 - `repo_guards::tool_index` (`src/repo-guards/src/tool_index.rs`) — every binary
   cargo builds has one line in `README.md` that obeys the rule above.
-  `src/repo-guards/tests/tool_index_coverage.rs` holds one mutation fixture for
+  `src/repo-guards/tests/integration/tool_index_coverage.rs` holds one mutation fixture for
   each refused form. Its companion test asks `cargo metadata` whether the
   guard's set of binaries is the set cargo actually builds, so a binary the
   guard never learned to discover shows up as a set difference instead of a
   clean report
-- `src/repo-guards/tests/pre_commit_hook.rs` — an edit, a deletion, and a
+- `src/repo-guards/tests/integration/pre_commit_hook.rs` — an edit, a deletion, and a
   rename of `README.md` or of a crate README each run the index block of the
   hook
 
@@ -1898,7 +1898,7 @@ database, and a new advisory must not fail a commit that changed no dependency.
   7-day cooldown.
 - **If no applicable fix exists, add the advisory to `.cargo/audit.toml`.** Give
   the entry its own comment, directly above it: the reason, and `Issue #N`, the
-  issue that removes the entry. `src/repo-guards/tests/audit_ignore_list.rs`
+  issue that removes the entry. `src/repo-guards/tests/integration/audit_ignore_list.rs`
   fails for an entry that names no issue.
 - **Never put `--ignore` on the command line.** The hook and CI then ignore
   different advisories.

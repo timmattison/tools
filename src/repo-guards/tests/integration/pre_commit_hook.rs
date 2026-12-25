@@ -373,7 +373,7 @@ fn run_hook(dir: &Path) -> HookRun {
 
 /// The line the hook prints before it runs the tool-index guard.
 const INDEX_GUARD_ANNOUNCEMENT: &str =
-    "pre-commit: running cargo test -p repo-guards --test tool_index_coverage";
+    "pre-commit: running cargo test -p repo-guards --test integration tool_index_coverage::";
 
 /// The line `scripts/rust-checks.sh` prints before it runs `cargo fmt`. Together
 /// with [`MACHETE_ANNOUNCEMENT`], it proves that the script started and stopped
@@ -1269,8 +1269,33 @@ fn removed_ic_inline_file_runs_the_emit_rgba_tests() {
     }
 }
 
-/// The cargo call of the tool-index block.
-const INDEX_GUARD_CARGO_CALL: &str = "test -p repo-guards --test tool_index_coverage";
+/// The cargo call of the tool-index block. Its last word is a filter that takes
+/// the tests of one module of this binary.
+const INDEX_GUARD_CARGO_CALL: &str = "test -p repo-guards --test integration tool_index_coverage::";
+
+/// The filter of the tool-index block must take the audit of the real index.
+///
+/// A run whose filter matches no test passes. After a rename of the module, the
+/// block then checks nothing, and it says nothing. The list comes from this
+/// binary itself, because cargo builds the target `integration` from it.
+#[test]
+fn the_filter_of_the_index_block_takes_the_audit_of_the_real_index() {
+    let (_, filter) = INDEX_GUARD_CARGO_CALL
+        .rsplit_once(' ')
+        .expect("the call ends in a filter");
+    let program = std::env::current_exe().expect("the path of this test binary");
+    let output = childenv::fixture_command(program)
+        .args([filter, "--list"])
+        .output()
+        .expect("list the tests of this binary");
+    let listed = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        listed.contains(
+            "tool_index_coverage::every_binary_of_this_repository_has_one_entry_in_the_index: test"
+        ),
+        "the filter `{filter}` does not take the audit of the real index:\n{listed}"
+    );
+}
 
 /// Run the real hook in `dir` with a fake `cargo` and the planted `GIT_`
 /// variables, remove `dir`, and assert that the hook passed and ran the

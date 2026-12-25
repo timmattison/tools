@@ -20,12 +20,10 @@
 //! workspace proves that the path is also the path of the real crate, because
 //! clippy refuses an expectation that nothing fulfills.
 
-mod support;
-
 use std::collections::BTreeSet;
 use std::sync::OnceLock;
 
-use support::{expected_bans, Form, Package, METHODS_LINT};
+use crate::support::{expected_bans, Form, Package, METHODS_LINT};
 
 /// The stand-in crates, with each banned function at its real path.
 const PACKAGES: &[Package] = &[
@@ -148,7 +146,7 @@ const FORMS: &[Form] = &[
 /// Runs clippy on the fixture one time for all of the tests.
 fn ban_diagnostics() -> &'static BTreeSet<(String, String)> {
     static RESULT: OnceLock<BTreeSet<(String, String)>> = OnceLock::new();
-    RESULT.get_or_init(|| support::run_clippy(PACKAGES, FORMS))
+    RESULT.get_or_init(|| crate::support::run_clippy(PACKAGES, FORMS))
 }
 
 #[test]

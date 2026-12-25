@@ -88,7 +88,6 @@ impl AllowedPackage {
 
 /// The packages of this workspace that can have more than one test target.
 pub const ALLOWED_SPLIT_TESTS: &[AllowedPackage] = &[
-    AllowedPackage::issue_967("repo-guards"),
     AllowedPackage::issue_967("gitscratch"),
     AllowedPackage::issue_967("cwt"),
     AllowedPackage::issue_967("wdid"),

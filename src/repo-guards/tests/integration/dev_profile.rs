@@ -9,12 +9,10 @@
 //! Parallel safety: each fixture, its target directory and its cargo home live
 //! in one `tempfile::TempDir`.
 
-mod support;
-
 use std::fs;
 
+use crate::support::{isolated_cargo, repository_root, write};
 use repo_guards::dev_profile::{remediation, violations};
-use support::{isolated_cargo, repository_root, write};
 use tempfile::TempDir;
 use toml::Table;
 

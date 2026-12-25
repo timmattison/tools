@@ -750,6 +750,9 @@ fn no_wait_of_this_workspace_is_too_short() {
 
     // A clean report proves nothing when the audit did not read a test file.
     let mut test_files = rust_files(&root, "src/*/tests/*.rs");
+    let modules = rust_files(&root, "src/*/tests/integration/**/*.rs");
+    assert!(!modules.is_empty());
+    test_files.extend(modules);
     let below_src: Vec<PathBuf> = rust_files(&root, "src/*/src/**/*.rs")
         .into_iter()
         .filter(|path| holds_a_test(&root.join(path)))
