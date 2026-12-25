@@ -1499,13 +1499,13 @@ mod tests {
         (master, slave)
     }
 
-    /// Wait up to [`REPORT_BUDGET`] for `child`, and give the status word of a
+    /// Wait up to `budget` for `child`, and give the status word of a
     /// child that reported inside it.
     ///
     /// A child that reports nothing inside the budget is taken down here, so a
     /// run that timed out leaves no process behind, and the answer is [`None`].
-    fn wait_for_the_child(child: libc::pid_t) -> Option<libc::c_int> {
-        let deadline = Instant::now() + REPORT_BUDGET;
+    fn wait_for_the_child(child: libc::pid_t, budget: Duration) -> Option<libc::c_int> {
+        let deadline = Instant::now() + budget;
         let mut status: libc::c_int = 0;
         while Instant::now() < deadline {
             // SAFETY: `status` is owned here, and `child` is a child of this
@@ -1687,7 +1687,7 @@ mod tests {
             report_the_restore(slave);
         }
 
-        let status = wait_for_the_child(child);
+        let status = wait_for_the_child(child, REPORT_BUDGET);
 
         // Both descriptors go back before the assertions, because a failed
         // assertion leaves this test through a panic.
@@ -1718,7 +1718,13 @@ mod tests {
     /// The answer arrives from the test itself, which writes it as soon as the
     /// query reaches the master end, so a run that works spends almost none of
     /// this. It is here for a run that answers nothing.
-    const ROUND_TRIP_BUDGET: Duration = Duration::from_secs(5);
+    const ROUND_TRIP_BUDGET: Duration = testwait::EVENT_BOUND;
+
+    /// How long this test waits for the child of a round trip.
+    ///
+    /// The child can spend the whole of [`ROUND_TRIP_BUDGET`] on an answer that
+    /// never arrives. It must then still have the time to report that.
+    const ROUND_TRIP_REPORT_BUDGET: Duration = ROUND_TRIP_BUDGET.saturating_add(REPORT_BUDGET);
 
     /// How much of the query one read of the master end takes.
     const QUERY_CHUNK: usize = 64;
@@ -1803,7 +1809,7 @@ mod tests {
         // SAFETY: the buffer is owned here and the length is its own.
         let put = unsafe { libc::write(master, SIXEL_ANSWER.as_ptr().cast(), SIXEL_ANSWER.len()) };
 
-        let status = wait_for_the_child(child);
+        let status = wait_for_the_child(child, ROUND_TRIP_REPORT_BUDGET);
 
         // Both descriptors go back before the assertions, because a failed
         // assertion leaves this test through a panic.
@@ -2112,7 +2118,7 @@ mod tests {
         let put =
             unsafe { libc::write(master, REFUSAL_ANSWER.as_ptr().cast(), REFUSAL_ANSWER.len()) };
 
-        let status = wait_for_the_child(child);
+        let status = wait_for_the_child(child, ROUND_TRIP_REPORT_BUDGET);
 
         // Both descriptors go back before the assertions, because a failed
         // assertion leaves this test through a panic.
