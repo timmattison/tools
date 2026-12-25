@@ -1070,6 +1070,22 @@ console.log(String(player.pausedAt));
         }
     }
 
+    /// The JSON that the `nle` editor writes for one highlight of each kind.
+    const HIGHLIGHTS_JSON: &str = r##"[
+        {"start":1.0,"duration":2.0,"highlight":{"kind":"rows","first_row":5,"last_row":10},"transition":{"kind":"instant"}},
+        {"start":4.0,"duration":2.0,"highlight":{"kind":"box","first_row":2,"last_row":6,"first_column":4,"last_column":30,"color":"#ff5555"},"transition":{"kind":"fade","seconds":0.5}},
+        {"start":7.0,"duration":2.0,"highlight":{"kind":"arrow","row":3,"column":12,"direction":"left","color":"#ffd75f"},"transition":{"kind":"instant"}}
+    ]"##;
+
+    #[test]
+    fn highlights_parse_from_the_contract_json_and_serialize_back() {
+        let expected: serde_json::Value =
+            serde_json::from_str(HIGHLIGHTS_JSON).expect("valid json");
+        let parsed = serde_json::from_value::<Vec<Annotation>>(expected.clone());
+        let written = parsed.map(|notes| serde_json::to_value(notes).expect("serializes"));
+        assert_eq!(written.map_err(|error| error.to_string()), Ok(expected));
+    }
+
     #[test]
     fn a_recording_with_no_annotation_has_no_annotations_key() {
         let json = serde_json::to_string(&recording(Vec::new())).expect("serializes");
