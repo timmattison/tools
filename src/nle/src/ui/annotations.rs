@@ -16,7 +16,7 @@ use super::history::keep_keys_in_field;
 use super::Document;
 use crate::annotation::{
     AnnotationContent, AnnotationMarker, AnnotationPosition, AnnotationPreset, AnnotationShape,
-    AnnotationStyle, AnnotationText, AnnotationTransition, HexColor,
+    AnnotationStyle, AnnotationText, AnnotationTransition, ArrowDirection, HexColor, Highlight,
 };
 use crate::editor::Edit;
 use crate::format::{format_clock, parse_clock};
@@ -75,6 +75,12 @@ const SAVE_LABEL: &str = "Save Annotation";
 const CANCEL_LABEL: &str = "Cancel";
 /// The text of a project with no annotation.
 const NO_ANNOTATIONS: &str = "No annotations yet";
+/// The name of a highlight that dims each row outside a range.
+const ROWS_LABEL: &str = "Row range";
+/// The name of a highlight that draws a border around a region.
+const BOX_LABEL: &str = "Box";
+/// The name of a highlight that points at a cell.
+const ARROW_LABEL: &str = "Arrow";
 /// The place of a band above the terminal, as the list says it.
 const PLACE_ABOVE: &str = "above";
 /// The place of a band below the terminal, as the list says it.
@@ -339,11 +345,11 @@ fn rows_of(document: Option<&Document>) -> Vec<Row> {
         .collect()
 }
 
-/// The label of an annotation that shows `shape`, for the list and for the bar
-/// on the timeline: the first line of its text that is not blank, with no white
-/// space around it. A text that passes `AnnotationContent::check` always has
-/// such a line.
-pub(super) fn label_of(shape: &AnnotationShape) -> &str {
+/// The label of an annotation that shows `shape`, for the list: the first line
+/// of its text that is not blank, with no white space around it, or the kind of
+/// its highlight. A text that passes `AnnotationContent::check` always has such
+/// a line.
+fn label_of(shape: &AnnotationShape) -> &str {
     match shape {
         AnnotationShape::Text(text) => text
             .text
@@ -351,19 +357,65 @@ pub(super) fn label_of(shape: &AnnotationShape) -> &str {
             .map(str::trim)
             .find(|line| !line.is_empty())
             .unwrap_or_default(),
-        AnnotationShape::Highlight { .. } => "",
+        AnnotationShape::Highlight { highlight } => match highlight {
+            Highlight::Rows { .. } => ROWS_LABEL,
+            Highlight::Box { .. } => BOX_LABEL,
+            Highlight::Arrow { .. } => ARROW_LABEL,
+        },
+    }
+}
+
+/// The label of an annotation that shows `shape`, for its bar on the timeline.
+/// It is the label of the list. A highlight has no text that tells it from
+/// another one, thus its label also gives its place.
+pub(super) fn bar_label_of(shape: &AnnotationShape) -> String {
+    let label = label_of(shape);
+    match shape {
+        AnnotationShape::Text(_) => label.to_owned(),
+        AnnotationShape::Highlight { .. } => format!("{label}: {}", place_text(shape)),
+    }
+}
+
+/// The way that an arrow points, as the list says it.
+fn direction_text(direction: ArrowDirection) -> &'static str {
+    match direction {
+        ArrowDirection::Up => "up",
+        ArrowDirection::Down => "down",
+        ArrowDirection::Left => "left",
+        ArrowDirection::Right => "right",
     }
 }
 
 /// The place of an annotation that shows `shape`, as the list says it.
 fn place_text(shape: &AnnotationShape) -> String {
-    let AnnotationShape::Text(text) = shape else {
-        return String::new();
-    };
-    match text.position {
-        AnnotationPosition::Above => PLACE_ABOVE.to_owned(),
-        AnnotationPosition::Below => PLACE_BELOW.to_owned(),
-        AnnotationPosition::Overlay { row, column } => format!("row {row}, column {column}"),
+    match *shape {
+        AnnotationShape::Text(AnnotationText { ref position, .. }) => match position {
+            AnnotationPosition::Above => PLACE_ABOVE.to_owned(),
+            AnnotationPosition::Below => PLACE_BELOW.to_owned(),
+            AnnotationPosition::Overlay { row, column } => format!("row {row}, column {column}"),
+        },
+        AnnotationShape::Highlight { highlight } => match highlight {
+            Highlight::Rows {
+                first_row,
+                last_row,
+            } => format!("rows {first_row} to {last_row}"),
+            Highlight::Box {
+                first_row,
+                last_row,
+                first_column,
+                last_column,
+                ..
+            } => format!("rows {first_row} to {last_row}, columns {first_column} to {last_column}"),
+            Highlight::Arrow {
+                row,
+                column,
+                direction,
+                ..
+            } => format!(
+                "points {} at row {row}, column {column}",
+                direction_text(direction)
+            ),
+        },
     }
 }
 

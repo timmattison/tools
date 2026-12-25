@@ -32,7 +32,7 @@ use dioxus::html::input_data::MouseButton;
 use dioxus::html::{Key, Modifiers};
 use dioxus::prelude::*;
 
-use super::annotations::{label_of, FAILED_PREFIX as ANNOTATION_FAILED_PREFIX};
+use super::annotations::{bar_label_of, FAILED_PREFIX as ANNOTATION_FAILED_PREFIX};
 use super::chapters::edit_document as edit_document_unrendered;
 use super::clips::MOVE_FAILED_PREFIX;
 use super::pauses::{PauseTool, ADD_PAUSE_FAILED_PREFIX};
@@ -1312,8 +1312,9 @@ struct AnnotationRow {
     /// the right edge of its handle, or `None` for a bar that shows no handle.
     /// The distance is below zero when the window cuts the handle.
     handle: Option<f64>,
-    /// The label of the annotation, as `label_of` gives it: its first line
-    /// that is not blank, trimmed.
+    /// The label of the annotation, as `bar_label_of` gives it: the first line
+    /// of its text that is not blank, trimmed, or the kind and the place of its
+    /// highlight.
     label: String,
     /// The annotation in one sentence, for the pointer and for a screen
     /// reader.
@@ -1353,19 +1354,19 @@ impl AnnotationRow {
             .has_handle(held, frame)
             .then(|| x + width - frame.x_of(ends.right_edge(span)))
             .filter(|right| *right > -HANDLE_WIDTH);
-        let label = label_of(&marker.content.shape);
+        let label = bar_label_of(&marker.content.shape);
         Some(Self {
             id: marker.id,
             class,
             x,
             width,
             handle,
-            label: label.to_owned(),
             description: format!(
                 "Annotation {label} from {} to {}",
                 format_clock(start, true),
                 format_clock(end, true)
             ),
+            label,
         })
     }
 }
