@@ -292,3 +292,22 @@ fn a_highlight_that_does_not_parse_names_the_bad_key() {
         assert_eq!(parse_error(highlight_json(&highlight)), message);
     }
 }
+
+#[test]
+fn the_arrow_pointer_is_the_third_preset_and_holds_no_text() {
+    let labels = AnnotationPreset::ALL.map(AnnotationPreset::label);
+    assert_eq!(
+        labels.as_slice(),
+        ["Callout box", "Subtitle bar", "Arrow pointer"]
+    );
+    let contents = AnnotationPreset::ALL.map(|preset| preset.content("text".to_string()));
+    assert_eq!(
+        serde_json::to_value(contents.last()).expect("serializes"),
+        json!({
+            "highlight": {
+                "kind": "arrow", "row": 1, "column": 2, "direction": "left", "color": "#ffd75f"
+            },
+            "transition": {"kind": "fade", "seconds": 0.25}
+        })
+    );
+}
