@@ -30,6 +30,8 @@ pub(crate) struct ProjectFile {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     annotations: Vec<AnnotationMarker>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    zooms: Vec<ZoomMarker>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     analyzers: Vec<AppliedAnalyzer>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     renderers: Vec<AppliedRenderer>,
@@ -78,6 +80,7 @@ impl From<EditProject> for ProjectFile {
             filters: project.filters,
             chapters: project.chapters,
             annotations: project.annotations,
+            zooms: project.zooms,
             analyzers: project.analyzers,
             renderers: project.renderers,
         }
@@ -115,23 +118,30 @@ impl TryFrom<ProjectFile> for EditProject {
             filters: file.filters,
             chapters: file.chapters,
             annotations: file.annotations,
-            zooms: Vec::new(),
+            zooms: file.zooms,
             analyzers: file.analyzers,
             renderers: file.renderers,
         })
     }
 }
 
+/// The id for a new item: one more than the largest of `ids`, or 1 when there is
+/// none. The id saturates at `u64::MAX`.
+fn next_id(ids: impl Iterator<Item = u64>) -> u64 {
+    ids.max().map_or(1, |largest| largest.saturating_add(1))
+}
+
 impl EditProject {
     /// Make a project of one clip that holds the whole `source`, on one track.
     /// The project has one chapter marker for each chapter of `source`, in the
     /// order of `source`, with the ids 1, 2, 3, and so on. It has one
-    /// annotation marker for each annotation of `source`, the same way.
+    /// annotation marker for each annotation of `source`, and one zoom marker for
+    /// each zoom of `source`, the same way.
     ///
     /// # Errors
     /// Returns `NleError::InvalidTime` when the duration of `source` or the
     /// time of one of its chapters or the start or the duration of one of its
-    /// annotations is not a valid time, and
+    /// annotations or zooms is not a valid time, and
     /// `NleError::InvalidProject` when the project breaks a rule of
     /// `EditProject::validate`, for example a chapter label that holds only
     /// white space or an annotation with an empty text.
@@ -158,6 +168,17 @@ impl EditProject {
                 })
             })
             .collect::<Result<Vec<_>, NleError>>()?;
+        let zooms = (1..)
+            .zip(&source.zooms)
+            .map(|(id, zoom)| {
+                Ok(ZoomMarker {
+                    id: ZoomId(id),
+                    start: Seconds::new(zoom.start)?,
+                    duration: Seconds::new(zoom.duration)?,
+                    content: zoom.content.clone(),
+                })
+            })
+            .collect::<Result<Vec<_>, NleError>>()?;
         let clip = Clip {
             id: ClipId(1),
             source,
@@ -175,7 +196,7 @@ impl EditProject {
             filters: Vec::new(),
             chapters,
             annotations,
-            zooms: Vec::new(),
+            zooms,
             analyzers: Vec::new(),
             renderers: Vec::new(),
         };
@@ -187,39 +208,21 @@ impl EditProject {
     /// there is no clip. The id saturates at `u64::MAX`.
     #[must_use]
     pub fn next_clip_id(&self) -> ClipId {
-        ClipId(
-            self.clips
-                .iter()
-                .map(|c| c.id.0)
-                .max()
-                .map_or(1, |m| m.saturating_add(1)),
-        )
+        ClipId(next_id(self.clips.iter().map(|c| c.id.0)))
     }
 
     /// The id for a new chapter marker: one more than the largest id in use, or
     /// 1 when there is no marker. The id saturates at `u64::MAX`.
     #[must_use]
     pub fn next_chapter_id(&self) -> ChapterId {
-        ChapterId(
-            self.chapters
-                .iter()
-                .map(|c| c.id.0)
-                .max()
-                .map_or(1, |m| m.saturating_add(1)),
-        )
+        ChapterId(next_id(self.chapters.iter().map(|c| c.id.0)))
     }
 
     /// The id for a new annotation marker: one more than the largest id in
     /// use, or 1 when there is no marker. The id saturates at `u64::MAX`.
     #[must_use]
     pub fn next_annotation_id(&self) -> AnnotationId {
-        AnnotationId(
-            self.annotations
-                .iter()
-                .map(|a| a.id.0)
-                .max()
-                .map_or(1, |m| m.saturating_add(1)),
-        )
+        AnnotationId(next_id(self.annotations.iter().map(|a| a.id.0)))
     }
 
     /// The annotation markers sorted by start, then by id.
@@ -239,13 +242,20 @@ impl EditProject {
     /// when there is no marker. The id saturates at `u64::MAX`.
     #[must_use]
     pub fn next_zoom_id(&self) -> ZoomId {
-        ZoomId(1)
+        ZoomId(next_id(self.zooms.iter().map(|z| z.id.0)))
     }
 
     /// The zoom markers sorted by start, then by id.
     #[must_use]
     pub fn zooms_in_order(&self) -> Vec<&ZoomMarker> {
-        self.zooms.iter().collect()
+        let mut ordered: Vec<&ZoomMarker> = self.zooms.iter().collect();
+        ordered.sort_by(|a, b| {
+            a.start
+                .get()
+                .total_cmp(&b.start.get())
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        ordered
     }
 
     /// The chapter markers sorted by time, then by id.
@@ -265,13 +275,7 @@ impl EditProject {
     /// there is no track. The id saturates at `u64::MAX`.
     #[must_use]
     pub fn next_track_id(&self) -> TrackId {
-        TrackId(
-            self.timeline
-                .iter()
-                .map(|t| t.id.0)
-                .max()
-                .map_or(1, |m| m.saturating_add(1)),
-        )
+        TrackId(next_id(self.timeline.iter().map(|t| t.id.0)))
     }
 
     /// The clips of `track` in their play order: by their start on the
@@ -356,8 +360,11 @@ impl EditProject {
     /// 0 s; each clip id on a track names a clip, and each clip is on exactly
     /// one track, exactly once; each filter range has `start <= end`; each
     /// chapter id is unique; each chapter label holds a character that is not
-    /// white space; each annotation id is unique; each annotation lasts more than 0 s, ends at a finite time, and
-    /// passes `AnnotationContent::check`.
+    /// white space; each annotation id is unique; each annotation lasts more
+    /// than 0 s, ends at a finite time, and passes `AnnotationContent::check`;
+    /// each zoom id is unique; each zoom lasts more than 0 s, ends at a finite
+    /// time, and passes `ZoomContent::check`. Two zooms can overlap, because the
+    /// view goes from one to the other with no jump.
     ///
     /// # Errors
     /// Returns `NleError::InvalidProject` for the first broken rule.
@@ -467,6 +474,25 @@ impl EditProject {
             }
             if let Err(reason) = annotation.content.check() {
                 return invalid(format!("annotation {id}: {reason}"));
+            }
+        }
+
+        let mut zoom_ids = HashSet::new();
+        for zoom in &self.zooms {
+            if !zoom_ids.insert(zoom.id) {
+                return invalid(format!("zoom id {} is used twice", zoom.id.0));
+            }
+        }
+        for zoom in &self.zooms {
+            let id = zoom.id.0;
+            if zoom.duration.get() <= 0.0 {
+                return invalid(format!("zoom {id} has no duration"));
+            }
+            if !(zoom.start.get() + zoom.duration.get()).is_finite() {
+                return invalid(format!("zoom {id} ends after the largest time"));
+            }
+            if let Err(reason) = zoom.content.check() {
+                return invalid(format!("zoom {id}: {reason}"));
             }
         }
 

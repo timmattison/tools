@@ -6,6 +6,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::annotation::check_order;
 use crate::types::Seconds;
 
 /// The smallest level of a zoom. It does not scale the terminal, and it only
@@ -76,12 +77,23 @@ pub struct Zoom {
 }
 
 impl ZoomContent {
-    /// Check the rules of a zoom.
+    /// Check the rules of a zoom, in order: the level is from `MIN_LEVEL` to
+    /// `MAX_LEVEL`; the region does not end before it starts, its rows first and
+    /// then its columns.
     ///
     /// # Errors
     /// Returns a message for the first broken rule.
     pub fn check(&self) -> Result<(), String> {
-        Ok(())
+        let level = self.level;
+        // A NaN is outside the range too.
+        if !(MIN_LEVEL..=MAX_LEVEL).contains(&level) {
+            return Err(format!(
+                "the zoom level {level} is not from {MIN_LEVEL} to {MAX_LEVEL}"
+            ));
+        }
+        let region = self.region;
+        check_order("row", region.first_row, region.last_row)?;
+        check_order("column", region.first_column, region.last_column)
     }
 }
 
