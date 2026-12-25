@@ -181,3 +181,39 @@ fn the_presets_give_their_values() {
         }
     );
 }
+
+/// The JSON of a text annotation that parses.
+fn text_json() -> serde_json::Value {
+    json!({
+        "start": 1.5,
+        "duration": 3.0,
+        "text": "a",
+        "position": {"kind": "above"},
+        "style": {
+            "background": "#ffd75f",
+            "foreground": "#1e1e1e",
+            "font_scale": 1.0,
+            "corner_radius": 0.5
+        },
+        "transition": {"kind": "instant"}
+    })
+}
+
+/// The message of the parse of `value` as an annotation.
+fn parse_error(value: serde_json::Value) -> String {
+    serde_json::from_value::<Annotation>(value)
+        .expect_err("a refused annotation")
+        .to_string()
+}
+
+#[test]
+fn a_text_annotation_that_does_not_parse_names_the_bad_key() {
+    for key in ["text", "position", "style", "transition"] {
+        let mut value = text_json();
+        value.as_object_mut().expect("an object").remove(key);
+        assert_eq!(parse_error(value), format!("missing field `{key}`"));
+    }
+    let mut value = text_json();
+    value["style"]["background"] = json!("red");
+    assert_eq!(parse_error(value), "the color \"red\" is not #rrggbb");
+}
