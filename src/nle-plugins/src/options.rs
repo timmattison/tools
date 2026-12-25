@@ -485,7 +485,7 @@ pub struct OptionEntry {
 }
 
 /// One option that a manifest declares.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct DeclaredOption {
     key: OptionKey,
     label: String,

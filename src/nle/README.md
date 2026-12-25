@@ -1213,7 +1213,9 @@ At its start, the editor loads each folder of the plugins directory:
   absent renderer fails only an MP4 or GIF export.
 - The editor does not watch the directory. After you add or change a folder by
   hand, start the editor again. [An install from a URL](#install-a-plugin-from-a-url)
-  needs no new start.
+  needs no new start. To write a plugin, use
+  [a development folder](#develop-a-plugin-with---plugin-dev), which the editor
+  watches.
 
 ### Filter plugins
 
@@ -1309,9 +1311,12 @@ recording is open. It shows:
 - Each folder that did not load, with the reason. Such a folder stops neither
   the editor nor the other plugins. When folders have the same plugin name, none
   of them loads, and the reason names each of them.
+- The path of each [development folder](#develop-a-plugin-with---plugin-dev), the
+  version of the installed plugin that it replaces, and the reason when its files
+  do not load after a change.
 - The form for [an install from a URL](#install-a-plugin-from-a-url).
 - The limits of one call of a plugin. **Apply Limits** saves them in the
-  settings file and loads the plugins again, thus each log starts empty.
+  settings file and loads all plugins again, thus each log starts empty.
 
 | Limit | Default | Range | Field of `plugin_limits` in the settings file |
 | --- | --- | --- | --- |
@@ -1338,8 +1343,9 @@ The rules of each plugin:
   the plugins again.
 
 In code, `nle_lib::plugins::directory::load` loads a plugins directory,
-`nle_lib::plugins::load` loads one plugin folder, and
-`nle_lib::plugins::install` holds the download and the install.
+`nle_lib::plugins::load` loads one plugin folder,
+`nle_lib::plugins::install` holds the download and the install, and
+`nle_lib::plugins::development` holds the development folders and their watch.
 
 ### Install a plugin from a URL
 
@@ -1355,7 +1361,7 @@ In code, `nle_lib::plugins::directory::load` loads a plugins directory,
 3. Click **Install Plugin**, or click **Cancel** to refuse the plugin.
 
 The editor writes no file before you click **Install Plugin**. After an install,
-it loads all plugins again, thus each log starts empty.
+it loads all installed plugins again, thus each of their logs starts empty.
 
 - **The URL must be on `https`**, and so must the target of each redirect. It
   must name a `plugin.json`, and it must hold no user name and no password.
@@ -1388,6 +1394,44 @@ its folders start with `.`, and the next load of the plugins does this work:
 | `.nle-lock`, the lock that keeps two editors apart | Nothing. The file is empty, and it stays. |
 
 The editor does not change a different folder whose name starts with `.`.
+
+### Develop a plugin with `--plugin-dev`
+
+`--plugin-dev <dir>` loads the plugin in the folder `<dir>`, and loads it again
+after each change of its files:
+
+```sh
+nle --plugin-dev dist/hide-input
+nle --plugin-dev dist/hide-input --plugin-dev ../grid/dist/grid
+```
+
+`<dir>` holds the `plugin.json` and the component of one plugin. Give the flag
+one time for each folder. The development plugins load in addition to the
+installed plugins.
+
+- **A change of the manifest or of the component loads the plugin again.** The
+  editor waits until the files are quiet for 200 ms, but not more than 2 s. Then it
+  renders the project with the new version, and the forms show the new options.
+  The other plugins and their logs stay. There is one exception. If the last load
+  of a development plugin failed for a cause that is not in its files, for example
+  a time limit, the editor loads that plugin again too.
+- **A change that breaks the plugin keeps the last version that loaded.** The
+  **Plugins** section shows the reason at the plugin. The next change that loads
+  removes the reason.
+- **A development plugin takes the place of an installed plugin with the same
+  name.** The **Plugins** section shows the version of the installed plugin. The
+  editor changes no file of that plugin. If no version of the development plugin
+  loaded, the installed plugin stays in use.
+- **Two development folders with the same plugin name do not load.** The error
+  names both folders.
+- You can delete the folder and make it again, for example with a clean build. A
+  build can also swap the folder, or a directory above it. You can also point a
+  link on the way to the folder at a new target. The folder can also be absent
+  when the editor starts. The plugin loads when its files are there.
+- **Apply Limits** loads each development plugin again with the new limits. It
+  does not keep an old version, because that version has the old limits.
+- If the editor cannot watch a folder, the **Plugins** section shows the reason
+  and the next step.
 
 [The author guide](../nle-plugins/PLUGINS.md) tells how to build, test, and
 install a plugin. The design is in

@@ -8106,12 +8106,14 @@ dependencies = [
  "buildinfo",
  "childenv",
  "chrono",
+ "clap",
  "dioxus",
  "dioxus-ssr",
  "dirs",
  "flate2",
  "gitscratch",
  "nle-plugins",
+ "notify",
  "rcgen",
  "regex",
  "reqwest",
@@ -8128,6 +8130,7 @@ dependencies = [
  "tokio-rustls",
  "toml 0.8.23",
  "unicode-width",
+ "wat",
  "which",
 ]
 

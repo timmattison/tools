@@ -9,7 +9,7 @@ use wasmtime::{Cache, CacheConfig, Config, Engine, Store, Strategy};
 
 use crate::abi;
 use crate::error::{HostError, LoadError, LoadProblem};
-use crate::manifest::{Manifest, PluginFolder, PluginType};
+use crate::manifest::{ComponentFile, Manifest, PluginFolder, PluginType};
 use crate::plugin::{
     AnalyzerPlugin, FilterPlugin, InPlaceFilterPlugin, Loaded, Plugin, RendererPlugin,
     SpanFilterPlugin,
@@ -115,9 +115,24 @@ impl Host {
     /// Gives a [`LoadError`] when `entry` does not give a regular file inside
     /// the folder, or when its component does not agree with the API of this host.
     pub fn load_folder(&self, folder: &PluginFolder, limits: Limits) -> Result<Plugin, LoadError> {
-        let manifest = folder.manifest();
-        let component = folder.component()?;
-        self.load_component(manifest.clone(), &component, limits)
+        self.load_read(folder.manifest(), &folder.read_component()?, limits)
+    }
+
+    /// Loads the plugin of `manifest` from the bytes of `component`, and does
+    /// not read a file. An editor that compares the component first loads the
+    /// same bytes that it compared.
+    ///
+    /// # Errors
+    ///
+    /// Gives a [`LoadError`] when the component does not agree with the API of
+    /// this host.
+    pub fn load_read(
+        &self,
+        manifest: &Manifest,
+        component: &ComponentFile,
+        limits: Limits,
+    ) -> Result<Plugin, LoadError> {
+        self.load_component(manifest.clone(), component, limits)
             .map_err(|problem| LoadError::Plugin {
                 plugin: manifest.name().clone(),
                 version: manifest.version().clone(),
@@ -128,17 +143,13 @@ impl Host {
     fn load_component(
         &self,
         manifest: Manifest,
-        path: &Path,
+        file: &ComponentFile,
         limits: Limits,
     ) -> Result<Plugin, LoadProblem> {
         let plugin_type = manifest.plugin_type();
-        let bytes = std::fs::read(path).map_err(|source| LoadProblem::Read {
-            path: path.to_path_buf(),
-            source,
-        })?;
         let component =
-            Component::new(&self.engine, bytes).map_err(|error| LoadProblem::Component {
-                path: path.to_path_buf(),
+            Component::new(&self.engine, file.bytes()).map_err(|error| LoadProblem::Component {
+                path: file.path().to_path_buf(),
                 reason: format!("{error:#}"),
             })?;
         self.check_api_version(&component, plugin_type)?;

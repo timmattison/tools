@@ -195,3 +195,60 @@ fn a_load_error_shows_the_tabs_of_its_log_and_no_other_control_character() {
         )
     );
 }
+
+#[test]
+fn a_load_error_tells_if_the_same_files_can_load_later() {
+    let manifest = Manifest::parse(
+        r#"{"name": "fixture", "version": "1.2.3", "type": "filter",
+            "description": "A fixture.", "entry": "./plugin.wasm"}"#,
+    )
+    .expect("the manifest is valid");
+    let start = |failure| LoadProblem::Start {
+        failure,
+        log: Vec::new(),
+    };
+    let denied = || std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+    let plugin = |problem| LoadError::Plugin {
+        plugin: manifest.name().clone(),
+        version: manifest.version().clone(),
+        problem: Box::new(problem),
+    };
+    let rows = [
+        (
+            plugin(start(CallFailure::Deadline {
+                limit: Duration::from_secs(5),
+            })),
+            true,
+        ),
+        (plugin(start(CallFailure::Thread(denied()))), true),
+        (plugin(start(CallFailure::HostPanic)), true),
+        (
+            plugin(LoadProblem::Read {
+                path: PathBuf::from("plugin.wasm"),
+                source: denied(),
+            }),
+            true,
+        ),
+        (
+            plugin(start(CallFailure::Trap("unreachable".to_owned()))),
+            false,
+        ),
+        (plugin(start(CallFailure::Fuel { limit: 1000 })), false),
+        (
+            plugin(LoadProblem::NoExport {
+                plugin_type: PluginType::Filter,
+            }),
+            false,
+        ),
+        (
+            LoadError::Manifest(ManifestError::Size {
+                path: PathBuf::from("plugin.json"),
+                limit: 1,
+            }),
+            false,
+        ),
+    ];
+    for (error, expected) in rows {
+        assert_eq!(error.can_go_away(), expected, "{error}");
+    }
+}
