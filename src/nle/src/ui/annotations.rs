@@ -1,6 +1,7 @@
 //! The annotation panel of the properties sidebar: the presets, a form to add,
 //! edit, and remove annotations, and the list of the annotations of the
-//! project.
+//! project. The menu of the kinds selects a text or a highlight, and the form
+//! shows only the fields of that kind.
 //!
 //! The start of an annotation is a time on the timeline before the filters,
 //! from a text field, like the time of a chapter. The panel does not read the
@@ -581,6 +582,35 @@ pub(super) fn AnnotationsPanel(
         set(&mut next, value);
         form.set(next);
     };
+    // The field of a row or of a column.
+    let cell_field = move |label: &'static str, value: &str, set: fn(&mut Form, String)| {
+        rsx! {
+            label { class: "annotation-field",
+                {label}
+                input {
+                    r#type: "number",
+                    min: "0",
+                    value: "{value}",
+                    oninput: move |event| change(set, event.value()),
+                    onkeydown: keep_keys_in_field,
+                }
+            }
+        }
+    };
+    let color_field = move |label: &'static str, value: &str, set: fn(&mut Form, String)| {
+        rsx! {
+            label { class: "annotation-field",
+                {label}
+                input {
+                    r#type: "color",
+                    value: "{value}",
+                    oninput: move |event| change(set, event.value()),
+                }
+            }
+        }
+    };
+    let is_region = matches!(shown.kind, KindChoice::Rows | KindChoice::Box);
+    let has_color = matches!(shown.kind, KindChoice::Box | KindChoice::Arrow);
     rsx! {
         div { class: "annotations-panel",
             h3 { {ANNOTATIONS_HEADING} }
@@ -617,106 +647,133 @@ pub(super) fn AnnotationsPanel(
                 }
             }
             label { class: "annotation-field",
-                {TEXT_LABEL}
-                textarea {
-                    value: "{shown.text}",
-                    oninput: move |event| change(|f, v| f.text = v, event.value()),
-                    onkeydown: keep_keys_in_field,
-                }
-            }
-            label { class: "annotation-field",
-                {POSITION_LABEL}
+                {KIND_LABEL}
                 select {
                     oninput: move |event| {
                         change(
                             |f, v| {
-                                f.position = match v.as_str() {
-                                    VALUE_ABOVE => PositionChoice::Above,
-                                    VALUE_BELOW => PositionChoice::Below,
-                                    _ => PositionChoice::Overlay,
-                                };
+                                f.kind = KINDS
+                                    .into_iter()
+                                    .find(|(_, value, _)| *value == v)
+                                    .map_or(KindChoice::Text, |(kind, ..)| kind);
                             },
                             event.value(),
                         );
                     },
-                    option {
-                        value: VALUE_ABOVE,
-                        selected: shown.position == PositionChoice::Above,
-                        {ABOVE_LABEL}
-                    }
-                    option {
-                        value: VALUE_BELOW,
-                        selected: shown.position == PositionChoice::Below,
-                        {BELOW_LABEL}
-                    }
-                    option {
-                        value: VALUE_OVERLAY,
-                        selected: shown.position == PositionChoice::Overlay,
-                        {OVERLAY_LABEL}
+                    for (kind , value , label) in KINDS {
+                        option { value, selected: shown.kind == kind, {label} }
                     }
                 }
             }
-            if shown.position == PositionChoice::Overlay {
+            if shown.kind == KindChoice::Text {
                 label { class: "annotation-field",
-                    {ROW_LABEL}
-                    input {
-                        r#type: "number",
-                        min: "0",
-                        value: "{shown.row}",
-                        oninput: move |event| change(|f, v| f.row = v, event.value()),
+                    {TEXT_LABEL}
+                    textarea {
+                        value: "{shown.text}",
+                        oninput: move |event| change(|f, v| f.text = v, event.value()),
                         onkeydown: keep_keys_in_field,
                     }
                 }
                 label { class: "annotation-field",
-                    {COLUMN_LABEL}
+                    {POSITION_LABEL}
+                    select {
+                        oninput: move |event| {
+                            change(
+                                |f, v| {
+                                    f.position = match v.as_str() {
+                                        VALUE_ABOVE => PositionChoice::Above,
+                                        VALUE_BELOW => PositionChoice::Below,
+                                        _ => PositionChoice::Overlay,
+                                    };
+                                },
+                                event.value(),
+                            );
+                        },
+                        option {
+                            value: VALUE_ABOVE,
+                            selected: shown.position == PositionChoice::Above,
+                            {ABOVE_LABEL}
+                        }
+                        option {
+                            value: VALUE_BELOW,
+                            selected: shown.position == PositionChoice::Below,
+                            {BELOW_LABEL}
+                        }
+                        option {
+                            value: VALUE_OVERLAY,
+                            selected: shown.position == PositionChoice::Overlay,
+                            {OVERLAY_LABEL}
+                        }
+                    }
+                }
+                if shown.position == PositionChoice::Overlay {
+                    {cell_field(ROW_LABEL, &shown.row, |f, v| f.row = v)}
+                    {cell_field(COLUMN_LABEL, &shown.column, |f, v| f.column = v)}
+                }
+                {color_field(BACKGROUND_LABEL, &shown.background, |f, v| f.background = v)}
+                {color_field(FOREGROUND_LABEL, &shown.foreground, |f, v| f.foreground = v)}
+                label { class: "annotation-field",
+                    {FONT_SCALE_LABEL}
+                    input {
+                        r#type: "number",
+                        min: "0.25",
+                        max: "4",
+                        step: "0.05",
+                        value: "{shown.font_scale}",
+                        oninput: move |event| change(|f, v| f.font_scale = v, event.value()),
+                        onkeydown: keep_keys_in_field,
+                    }
+                }
+                label { class: "annotation-field",
+                    {CORNER_RADIUS_LABEL}
                     input {
                         r#type: "number",
                         min: "0",
-                        value: "{shown.column}",
-                        oninput: move |event| change(|f, v| f.column = v, event.value()),
+                        max: "2",
+                        step: "0.1",
+                        value: "{shown.corner_radius}",
+                        oninput: move |event| change(|f, v| f.corner_radius = v, event.value()),
                         onkeydown: keep_keys_in_field,
                     }
                 }
             }
-            label { class: "annotation-field",
-                {BACKGROUND_LABEL}
-                input {
-                    r#type: "color",
-                    value: "{shown.background}",
-                    oninput: move |event| change(|f, v| f.background = v, event.value()),
+            if is_region {
+                {cell_field(FIRST_ROW_LABEL, &shown.first_row, |f, v| f.first_row = v)}
+                {cell_field(LAST_ROW_LABEL, &shown.last_row, |f, v| f.last_row = v)}
+            }
+            if shown.kind == KindChoice::Box {
+                {cell_field(FIRST_COLUMN_LABEL, &shown.first_column, |f, v| f.first_column = v)}
+                {cell_field(LAST_COLUMN_LABEL, &shown.last_column, |f, v| f.last_column = v)}
+            }
+            if shown.kind == KindChoice::Arrow {
+                {cell_field(ROW_LABEL, &shown.row, |f, v| f.row = v)}
+                {cell_field(COLUMN_LABEL, &shown.column, |f, v| f.column = v)}
+                label { class: "annotation-field",
+                    {DIRECTION_LABEL}
+                    select {
+                        oninput: move |event| {
+                            change(
+                                |f, v| {
+                                    f.direction = DIRECTIONS
+                                        .into_iter()
+                                        .find(|(direction, _)| direction_text(*direction) == v)
+                                        .map_or(ArrowDirection::Left, |(direction, _)| direction);
+                                },
+                                event.value(),
+                            );
+                        },
+                        for (direction , label) in DIRECTIONS {
+                            option {
+                                value: direction_text(direction),
+                                selected: shown.direction == direction,
+                                {label}
+                            }
+                        }
+                    }
                 }
             }
-            label { class: "annotation-field",
-                {FOREGROUND_LABEL}
-                input {
-                    r#type: "color",
-                    value: "{shown.foreground}",
-                    oninput: move |event| change(|f, v| f.foreground = v, event.value()),
-                }
-            }
-            label { class: "annotation-field",
-                {FONT_SCALE_LABEL}
-                input {
-                    r#type: "number",
-                    min: "0.25",
-                    max: "4",
-                    step: "0.05",
-                    value: "{shown.font_scale}",
-                    oninput: move |event| change(|f, v| f.font_scale = v, event.value()),
-                    onkeydown: keep_keys_in_field,
-                }
-            }
-            label { class: "annotation-field",
-                {CORNER_RADIUS_LABEL}
-                input {
-                    r#type: "number",
-                    min: "0",
-                    max: "2",
-                    step: "0.1",
-                    value: "{shown.corner_radius}",
-                    oninput: move |event| change(|f, v| f.corner_radius = v, event.value()),
-                    onkeydown: keep_keys_in_field,
-                }
+            if has_color {
+                {color_field(COLOR_LABEL, &shown.color, |f, v| f.color = v)}
             }
             label { class: "annotation-field",
                 {TRANSITION_LABEL}

@@ -275,22 +275,22 @@ fn root() -> Element {
     }
 }
 
-/// The input listeners of the panel in creation order: Start, Duration, Text,
-/// Position, Background, Text color, Font scale, Corner radius, Transition,
-/// Fade time, Row, and Column. The fields that a condition shows come last, so
-/// this order is not the page order.
+/// The input listeners of the open panel in creation order: Start, Duration,
+/// Kind, Transition, Fade time, Text, Position, Row, Column, Background, Text
+/// color, Font scale, and Corner radius. The fields that a condition shows come
+/// last, so this order is not the page order.
 const START: usize = 0;
 const DURATION: usize = 1;
 const KIND: usize = 2;
-const TEXT: usize = 2;
-const INPUT_COUNT: usize = 12;
+const TEXT: usize = 5;
+const INPUT_COUNT: usize = 13;
 
 /// A rendered panel that a test drives.
 struct Panel {
     dom: VirtualDom,
     /// The id of each click listener, in creation order.
     clicks: Vec<ElementId>,
-    /// The id of each input listener, in creation order.
+    /// The id of each input listener of the open panel, in creation order.
     inputs: Vec<ElementId>,
     /// The click listeners that the newest render created.
     newest_clicks: Vec<ElementId>,
@@ -328,6 +328,7 @@ impl Panel {
             loaded,
         };
         panel.note_listeners(&edits);
+        panel.inputs.clone_from(&panel.newest_inputs);
         panel
     }
 
@@ -346,7 +347,6 @@ impl Panel {
         }
         self.clicks.extend(&created_clicks);
         self.newest_clicks = created_clicks;
-        self.inputs.extend(&created_inputs);
         self.newest_inputs = created_inputs;
     }
 
@@ -376,7 +376,7 @@ impl Panel {
         self.render();
     }
 
-    /// The input at `index` of the creation order.
+    /// The input at `index` of the creation order of the open panel.
     fn field(&self, index: usize) -> ElementId {
         assert_eq!(self.inputs.len(), INPUT_COUNT, "{:?}", self.inputs);
         self.inputs[index]

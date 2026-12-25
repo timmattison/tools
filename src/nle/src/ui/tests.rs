@@ -1028,14 +1028,14 @@ impl Window {
     /// and Events fields of the redaction panel, then the Start and End fields
     /// of the color scheme panel, then the ten fields of the keystroke HUD
     /// panel, then the time, the label, and the search fields of the chapter
-    /// panel, then the Start, Duration, Text, Position, Background, Text color,
-    /// Font scale, Corner radius, and Transition fields of the annotation
-    /// panel, and its Fade time, Row, and Column fields. An export bar that
-    /// shows no video settings has no `input` listener.
+    /// panel, then the Start, Duration, Kind, and Transition fields of the
+    /// annotation panel, and its Fade time, Text, Position, Row, Column,
+    /// Background, Text color, Font scale, and Corner radius fields. An export
+    /// bar that shows no video settings has no `input` listener.
     ///
     /// The fields of the Plugins section come from the first render, thus they
     /// are not in this list.
-    fn open_inputs(&self) -> [ElementId; 45] {
+    fn open_inputs(&self) -> [ElementId; 46] {
         self.listeners
             .get("input")
             .map(|inputs| inputs[PLUGIN_INPUTS..].to_vec())
@@ -1102,12 +1102,12 @@ impl Window {
         self.open_inputs_at(CHAPTER_INPUTS)
     }
 
-    /// The text fields and the text area of the annotation panel, in creation
-    /// order: the Start, Duration, Text, Font scale, and Corner radius fields,
-    /// then the Fade time, Row, and Column fields. The color wells and the
-    /// Position and Transition menus are not in this list.
+    /// The text fields and the text area of the annotation panel: the Start,
+    /// Duration, Text, Font scale, Corner radius, Fade time, Row, and Column
+    /// fields. The color wells and the Kind, Position, and Transition menus are
+    /// not in this list.
     fn annotation_fields(&self) -> [ElementId; 8] {
-        let [start, duration, text, _, _, _, font_scale, corner_radius, _, fade, row, column] =
+        let [start, duration, _, _, fade, text, _, row, column, _, _, font_scale, corner_radius] =
             self.open_inputs_at(ANNOTATION_INPUTS);
         [
             start,
@@ -1123,7 +1123,7 @@ impl Window {
 
     /// The Background and the Text color wells of the annotation panel.
     fn annotation_color_wells(&self) -> [ElementId; 2] {
-        let [_, _, _, _, background, foreground, ..]: [ElementId; 12] =
+        let [_, _, _, _, _, _, _, _, _, background, foreground, ..]: [ElementId; 13] =
             self.open_inputs_at(ANNOTATION_INPUTS);
         [background, foreground]
     }
