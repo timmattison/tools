@@ -297,3 +297,52 @@ fn the_progress_text_names_the_stage() {
         assert_eq!(progress_text(progress), expected, "{progress:?}");
     }
 }
+
+/// Decisions D-863-1 and D-846-1: a video leaves the highlights and the zooms
+/// out, and the export bar says so with one notice.
+#[test]
+fn the_notice_of_a_video_names_each_part_that_the_video_leaves_out() {
+    use crate::annotation::{AnnotationId, AnnotationMarker, AnnotationPreset};
+    use crate::types::Seconds;
+    use crate::zoom::{ZoomContent, ZoomId, ZoomMarker, ZoomRegion};
+
+    let annotation = |preset: AnnotationPreset| AnnotationMarker {
+        id: AnnotationId(1),
+        start: Seconds::ZERO,
+        duration: Seconds::new(1.0).expect("a time"),
+        content: preset.content("Build".to_owned()),
+    };
+    let zoom = ZoomMarker {
+        id: ZoomId(1),
+        start: Seconds::ZERO,
+        duration: Seconds::new(1.0).expect("a time"),
+        content: ZoomContent {
+            level: 2.0,
+            region: ZoomRegion {
+                first_row: 0,
+                last_row: 1,
+                first_column: 0,
+                last_column: 1,
+            },
+            transition_duration: Seconds::ZERO,
+        },
+    };
+    let text = AnnotationPreset::CalloutBox;
+    let highlight = AnnotationPreset::ArrowPointer;
+    for (preset, zooms, missing) in [
+        (text, vec![], None),
+        (highlight, vec![], Some("the highlights")),
+        (text, vec![zoom.clone()], Some("the zooms")),
+        (highlight, vec![zoom], Some("the highlights and the zooms")),
+    ] {
+        let project = EditProject {
+            annotations: vec![annotation(preset)],
+            zooms,
+            ..EditProject::default()
+        };
+        let expected = missing.map(|missing| {
+            format!("A video does not show {missing}. Export a web page to show them.")
+        });
+        assert_eq!(video_notice(&project), expected);
+    }
+}

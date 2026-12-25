@@ -29,6 +29,7 @@ use crate::types::{
 };
 use crate::ui::pauses::use_pause_tool;
 use crate::ui::preview::{use_rendered, use_transport};
+use crate::zoom::{ZoomContent, ZoomId, ZoomRegion};
 
 /// The length of the fixture recording, in seconds.
 const LENGTH: f64 = 60.0;
@@ -1041,6 +1042,59 @@ fn an_annotation_shows_a_bar_with_its_description_at_its_time_span() {
     assert!(page.contains(">Build</span>"), "{page}");
     assert!(
         page.contains("Annotation Build from 0:10.0 to 0:15.0"),
+        "{page}"
+    );
+}
+
+/// The marker of a zoom of level 2 from `start` for `duration` seconds.
+fn zoom_marker(start: f64, duration: f64) -> ZoomMarker {
+    ZoomMarker {
+        id: ZoomId(1),
+        start: seconds(start),
+        duration: seconds(duration),
+        content: ZoomContent {
+            level: 2.0,
+            region: ZoomRegion {
+                first_row: 5,
+                last_row: 10,
+                first_column: 0,
+                last_column: 39,
+            },
+            transition_duration: seconds(0.5),
+        },
+    }
+}
+
+#[test]
+fn a_zoom_row_has_the_place_and_the_width_of_its_time_span() {
+    let row = ZoomRow::of(&zoom_marker(10.0, 5.0), fit_frame()).expect("a marker in the window");
+    assert_eq!((row.key, row.x, row.width), (1, 200.0, 100.0));
+    assert_eq!(row.label, "Zoom 2x");
+    assert_eq!(
+        row.description,
+        "Zoom 2x into rows 5 to 10, columns 0 to 39 from 0:10.0 to 0:15.0"
+    );
+    // The window cuts the bar, and a short bar stays visible.
+    let row = ZoomRow::of(&zoom_marker(55.0, 10.0), fit_frame()).expect("a row");
+    assert_eq!((row.x, row.width), (1100.0, 100.0));
+    let row = ZoomRow::of(&zoom_marker(10.0, 0.01), fit_frame()).expect("a row");
+    assert_eq!((row.x, row.width), (200.0, 2.0));
+    assert!(ZoomRow::of(&zoom_marker(61.0, 1.0), fit_frame()).is_none());
+}
+
+#[test]
+fn a_zoom_shows_a_bar_with_its_description_at_its_time_span() {
+    let edit = Edit::AddZoom {
+        zoom: zoom_marker(10.0, 5.0),
+    };
+    let page = Page::open(vec![edit]).html();
+    assert!(
+        page.contains("class=\"zoom-mark\" style=\"left: 200px; width: 100px;\""),
+        "{page}"
+    );
+    assert!(page.contains(">Zoom 2x</span>"), "{page}");
+    assert!(
+        page.contains("Zoom 2x into rows 5 to 10, columns 0 to 39 from 0:10.0 to 0:15.0"),
         "{page}"
     );
 }

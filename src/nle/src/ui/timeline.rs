@@ -49,6 +49,7 @@ use crate::timeline::{
     Wheel, WheelAction, WheelUnit, HANDLE_WIDTH, TILE_WIDTH, TRACK_HEIGHT, ZOOM_STEP,
 };
 use crate::types::{ChapterMarker, Clip, ClipId, EditProject, Seconds};
+use crate::zoom::ZoomMarker;
 
 /// The width of the view in pixels until the first resize event gives the
 /// real width. The window opens a little wider than this width.
@@ -1368,6 +1369,26 @@ impl AnnotationRow {
             ),
             label,
         })
+    }
+}
+
+/// A zoom marker as the view draws it.
+struct ZoomRow {
+    /// The identifier of the zoom, as the key of the element.
+    key: u64,
+    /// The left edge of the bar in the window, in pixels.
+    x: f64,
+    /// The width of the bar in pixels.
+    width: f64,
+    /// The label of the zoom: its level.
+    label: String,
+    /// The zoom in one sentence, for the pointer and for a screen reader.
+    description: String,
+}
+
+impl ZoomRow {
+    fn of(_marker: &ZoomMarker, _frame: Frame) -> Option<Self> {
+        None
     }
 }
 

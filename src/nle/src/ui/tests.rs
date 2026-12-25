@@ -1756,6 +1756,14 @@ fn properties_of_an_open_document_show_the_annotation_panel() {
 }
 
 #[test]
+fn properties_of_an_open_document_show_the_zoom_panel() {
+    let page = render_panels(fixture());
+    assert!(page.contains("class=\"zooms-panel\""), "{page}");
+    assert!(page.contains(">Zooms<"), "{page}");
+    assert!(page.contains("No zooms yet"), "{page}");
+}
+
+#[test]
 fn properties_with_no_recording_show_no_chapter_panel() {
     let page = render_empty_app();
     assert!(!page.contains("class=\"chapters-panel\""), "{page}");
@@ -4833,6 +4841,35 @@ fn the_bar_of_a_drag_is_above_the_other_bars_and_under_the_playhead() {
         let dragged = z_index(class);
         assert!(dragged > bar && dragged < playhead, "{class}: {dragged:?}");
     }
+}
+
+/// The number of pixels of the declaration `property` in the rule `selector`.
+fn pixels(selector: &str, property: &str) -> u32 {
+    rule_body(selector)
+        .split(';')
+        .find_map(|declaration| declaration.trim().strip_prefix(property))
+        .and_then(|value| value.strip_prefix(':'))
+        .and_then(|value| value.trim().trim_end_matches("px").parse().ok())
+        .unwrap_or_else(|| panic!("{selector} has no {property} in pixels"))
+}
+
+/// The bars of the zooms, the bars of the annotations, and the labels of the
+/// pauses are at the bottom of the view. None of them covers another kind. The
+/// bar of a zoom has no drag, thus a press on it goes to the clip below it.
+#[test]
+fn the_bar_of_a_zoom_is_above_the_annotations_and_below_the_label_of_a_pause() {
+    let annotations_end =
+        pixels(".annotation-mark", "bottom") + pixels(".annotation-mark", "height");
+    let zoom = pixels(".zoom-mark", "bottom");
+    assert!(zoom >= annotations_end, "{zoom} < {annotations_end}");
+    let zooms_end = zoom + pixels(".zoom-mark", "height");
+    let pause = pixels(".pause-mark-label", "bottom");
+    assert!(pause >= zooms_end, "{pause} < {zooms_end}");
+
+    let bar = rule_body(".zoom-mark");
+    assert!(bar.contains("pointer-events: none;"), "{bar}");
+    let label = rule_body(".zoom-mark-label");
+    assert!(label.contains("pointer-events: auto;"), "{label}");
 }
 
 /// The selectors of the rules of the style sheet, in source order.

@@ -1536,6 +1536,7 @@ mod annotations;
 mod chapters;
 mod export;
 mod region_fields;
+mod zooms;
 
 #[cfg(test)]
 mod tests;

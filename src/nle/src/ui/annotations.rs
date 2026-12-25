@@ -105,8 +105,6 @@ const AFTER_THE_END: &str = "after the end";
 const EDIT_LABEL: &str = "Edit";
 /// The text of the button that removes an annotation.
 const REMOVE_LABEL: &str = "Remove";
-/// The notice of the export bar for a video, which draws no highlight.
-const VIDEO_NOTICE: &str = "A video does not show the highlights. Export a web page to show them.";
 /// The start of the message for an annotation change that failed, in this panel
 /// and on the timeline.
 pub(super) const FAILED_PREFIX: &str = "Failed to change the annotations";
@@ -549,23 +547,6 @@ fn place_text(shape: &AnnotationShape) -> String {
                 direction_text(direction)
             ),
         },
-    }
-}
-
-/// The notice of the export bar for a video. It shows nothing for a project with
-/// no highlight.
-#[component]
-pub(super) fn VideoNotice(loaded: Signal<Option<Document>>) -> Element {
-    let has_highlight = loaded.read().as_ref().is_some_and(|open| {
-        let annotations = &open.editor.project().annotations;
-        annotations
-            .iter()
-            .any(|entry| matches!(entry.content.shape, AnnotationShape::Highlight { .. }))
-    });
-    rsx! {
-        if has_highlight {
-            span { class: "export-notice", role: "status", {VIDEO_NOTICE} }
-        }
     }
 }
 
