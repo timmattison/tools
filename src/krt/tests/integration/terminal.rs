@@ -46,17 +46,6 @@
 //! asks a public service for the address that the internet sees, and every
 //! `cargo test` then reaches the internet.
 
-// Mirrors the crate-root attributes in src/main.rs; see "Lint Configuration" in CLAUDE.md.
-#![deny(unsafe_code)]
-#![warn(clippy::pedantic)]
-#![warn(clippy::missing_docs_in_private_items)]
-#![deny(clippy::print_stdout, clippy::print_stderr)]
-#![allow(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    reason = "each unwrap here is an assertion about the harness, not an unhandled error: the open of the pseudo terminal, the spawn of the freshly built binary, the write of one key into that terminal, and the read of the file that the run recorded. A failure of any one is a broken harness, and a panic names it at once"
-)]
-
 use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};
 #[cfg(target_os = "macos")]
 use rustix::process::{kill_process, Pid, Signal};

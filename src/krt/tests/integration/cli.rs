@@ -13,18 +13,7 @@
 //! names a destination prints the block and exits with success. A command line
 //! that contradicts itself prints the reason on standard error and exits with a
 //! failure. The `replay` command prints the table of the run it folded in the
-//! place of the block, and `tests/replay.rs` covers that table.
-
-// Mirrors the crate-root attributes in src/main.rs; see "Lint Configuration" in CLAUDE.md.
-#![deny(unsafe_code)]
-#![warn(clippy::pedantic)]
-#![warn(clippy::missing_docs_in_private_items)]
-#![deny(clippy::print_stdout, clippy::print_stderr)]
-#![allow(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    reason = "each unwrap here is an assertion about the harness, not an unhandled error: the spawn of the freshly built binary, and the decode of the output that binary wrote. A failure of either one is a broken harness, and a panic names it at once"
-)]
+//! place of the block, and `replay.rs` covers that table.
 
 use std::process::Command;
 
@@ -503,7 +492,7 @@ fn a_destination_beside_a_replay_fails_and_names_both() {
 
 /// A replay takes no destination, and the parser asks for none.
 ///
-/// The lines that the replay prints belong to `tests/replay.rs`, so this test
+/// The lines that the replay prints belong to `replay.rs`, so this test
 /// reads the exit status only.
 #[test]
 fn a_replay_needs_no_destination() {

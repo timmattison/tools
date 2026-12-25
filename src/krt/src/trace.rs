@@ -1779,7 +1779,7 @@ this platform needs raw socket privileges to send probes.
     /// wears one of those numbers. A firewall that reads a probe of `krt` thus
     /// never reads it as a traceroute. The first of the two is the port every
     /// UDP run of `krt` held before this fold. The live test of a held port
-    /// holds that port while it measures, and `src/krt/tests/terminal.rs` holds
+    /// holds that port while it measures, and `src/krt/tests/integration/terminal.rs` holds
     /// that test. The walk covers the whole range of the fold and one value
     /// past it, so it reaches every port the function can give.
     #[test]

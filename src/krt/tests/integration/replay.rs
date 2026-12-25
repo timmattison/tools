@@ -23,17 +23,6 @@
 //! the text it wrote and never from the number the binary printed. No test
 //! touches the network.
 
-// Mirrors the crate-root attributes in src/main.rs; see "Lint Configuration" in CLAUDE.md.
-#![deny(unsafe_code)]
-#![warn(clippy::pedantic)]
-#![warn(clippy::missing_docs_in_private_items)]
-#![deny(clippy::print_stdout, clippy::print_stderr)]
-#![allow(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    reason = "each unwrap here is an assertion about the harness, not an unhandled error: the spawn of the freshly built binary, the decode of the output that binary wrote, and the write of a file under the temporary directory. A failure of any one is a broken harness, and a panic names it at once"
-)]
-
 use std::fs;
 use std::path::PathBuf;
 use std::process::Command;

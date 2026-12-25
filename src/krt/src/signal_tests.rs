@@ -10,7 +10,7 @@
 //! The child calls [`record_trace`], which is the part of `krt` that stands
 //! behind the privilege gate, and it hands that function rounds that no tracer
 //! sent. The tests therefore run on Linux too, where the gate stops the real
-//! binary. The tests of the real binary stand in `tests/terminal.rs`, on macOS
+//! binary. The tests of the real binary stand in `tests/integration/terminal.rs`, on macOS
 //! alone.
 
 #![cfg(unix)]

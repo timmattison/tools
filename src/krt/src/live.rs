@@ -1086,7 +1086,7 @@ mod tests {
     /// The number of terminal columns that every table below draws in.
     ///
     /// The nominal frame is 97 columns wide: every column of the table, with a
-    /// Host column of 30. The rows of `tests/replay.rs` stand at that same
+    /// Host column of 30. The rows of `tests/integration/replay.rs` stand at that same
     /// width, so a row of this file reads as a row of that one.
     const WIDTH: u16 = 97;
 
