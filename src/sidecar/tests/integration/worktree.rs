@@ -1,13 +1,9 @@
-#![deny(unsafe_code)]
-#![warn(clippy::pedantic)]
 //! `sidecar worktree <name> [<branch>]`, tested through the binary.
-
-mod support;
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use support::Fixture;
+use crate::support::{self, Fixture};
 
 /// The name of the sidecar in these tests.
 const NAME: &str = "testdata";

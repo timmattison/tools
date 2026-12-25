@@ -1,5 +1,3 @@
-#![deny(unsafe_code)]
-#![warn(clippy::pedantic)]
 //! The `--version` line of the binary.
 
 /// True when `text` is `<hash>, <state>` with a 7 digit hex hash, `dev`, or

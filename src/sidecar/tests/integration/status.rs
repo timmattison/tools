@@ -1,13 +1,9 @@
-#![deny(unsafe_code)]
-#![warn(clippy::pedantic)]
 //! `sidecar status`, tested through the binary.
-
-mod support;
 
 use std::fs;
 use std::path::Path;
 
-use support::{Fixture, Run};
+use crate::support::{Fixture, Run};
 
 /// The name of the sidecar in these tests.
 const NAME: &str = "testdata";

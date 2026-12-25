@@ -1,12 +1,8 @@
-#![deny(unsafe_code)]
-#![warn(clippy::pedantic)]
 //! `sidecar setup --hook`, tested through the binary.
-
-mod support;
 
 use std::fs;
 
-use support::{Fixture, Run};
+use crate::support::{Fixture, Run};
 
 /// The name of the sidecar in these tests.
 const NAME: &str = "testdata";

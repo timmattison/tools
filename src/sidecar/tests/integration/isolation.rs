@@ -1,15 +1,11 @@
-#![deny(unsafe_code)]
-#![warn(clippy::pedantic)]
 //! Safety and isolation of the `sidecar` tests: a decoy repository, forced color,
 //! and the network.
-
-mod support;
 
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use support::Fixture;
+use crate::support::Fixture;
 
 /// The name of the sidecar in these tests.
 const NAME: &str = "testdata";

@@ -1,8 +1,4 @@
-#![deny(unsafe_code)]
-#![warn(clippy::pedantic)]
 //! The rules of `sidecar setup`, tested through the binary.
-
-mod support;
 
 use std::fs;
 use std::os::unix::fs::symlink;
@@ -11,7 +7,7 @@ use std::process::Stdio;
 
 use base64::Engine;
 
-use support::Fixture;
+use crate::support::{self, Fixture};
 
 /// The name of the sidecar in these tests.
 const NAME: &str = "testdata";

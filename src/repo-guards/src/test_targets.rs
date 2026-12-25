@@ -105,7 +105,6 @@ pub const ALLOWED_SPLIT_TESTS: &[AllowedPackage] = &[
     AllowedPackage::issue_971("popstop"),
     AllowedPackage::issue_971("prcp"),
     AllowedPackage::issue_971("prgz"),
-    AllowedPackage::issue_971("sidecar"),
     AllowedPackage::issue_971("sirn"),
     AllowedPackage::issue_971("symfix"),
     AllowedPackage::issue_971("wb"),

@@ -1,15 +1,11 @@
-#![deny(unsafe_code)]
-#![warn(clippy::pedantic)]
 //! `sidecar add <name> [--yes]`, tested through the binary.
-
-mod support;
 
 use std::fs;
 use std::path::Path;
 
 use sidecar::registry::Registry;
 
-use support::Fixture;
+use crate::support::Fixture;
 
 /// The name of the new sidecar in these tests.
 const NAME: &str = "pics";
