@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::plugins::fixtures::https::{HttpsServer, Reply};
-use crate::plugins::fixtures::{component_of, manifest_of, EVENT_FORM};
+use crate::plugins::fixtures::{component_of, edit_manifest, manifest_of, EVENT_FORM};
 
 /// The path of the manifest on the server.
 const MANIFEST: &str = "/grid/plugin.json";
@@ -445,6 +445,43 @@ async fn an_install_keeps_the_old_version_of_a_development_plugin() {
     window.accept_plugin().await;
     let page = window.html();
     for text in [&name(GRID), &name("time-dilation"), kept] {
+        assert!(page.contains(text), "no {text} in {page}");
+    }
+}
+
+/// A reload can run at the end of an install. Its version is then the last one that
+/// loaded, thus the load after the install keeps it when the newest files are broken.
+#[tokio::test]
+async fn an_install_keeps_the_version_of_a_reload_that_runs_at_its_end() {
+    static GATE: Gate = Gate::new();
+    let server = grid_server("1.0.0").await;
+    let home = Home::new(&[]);
+    let folder = home.0.path().join("development");
+    install_in(SPAN_FORM, &folder);
+    let store = PluginStore::new(Some(home.plugins()), None, || GATE.host())
+        .with_downloader(server.downloader())
+        .with_development(vec![folder.clone()]);
+    let mut window = Window::open(&Fakes::new().plugins(store));
+    window.plugins_loaded().await;
+    window.download_plugin(&server.url(MANIFEST)).await;
+    let [install, _] = window.offer_buttons();
+    // The end of the install removes this banner, thus it shows that end.
+    window.apply_limits(["1024", "0", "300"]);
+    assert!(window.banner().starts_with(LIMITS_FAILED));
+
+    let held = GATE.hold_next();
+    edit_manifest(&folder, |manifest| manifest["version"] = "0.2.0".into());
+    window.holds_a_load(&GATE).await;
+    fs::write(folder.join("plugin.json"), "not JSON").expect("the manifest");
+    window.click(install);
+    window.gone("role=\"alert\"").await;
+    drop(held);
+
+    window.gone(INSTALL_RUNS).await;
+    window.plugins_loaded().await;
+    let page = window.html();
+    let kept = facts("0.2.0, span-filter");
+    for text in [&name(GRID), &kept, "not a JSON object"] {
         assert!(page.contains(text), "no {text} in {page}");
     }
 }
