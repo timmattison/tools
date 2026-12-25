@@ -123,6 +123,8 @@ const HTML_TEMPLATE: &str = r#"<!DOCTYPE html>
             height: auto;
         }
         .annotation-band {
+            position: relative;
+            z-index: 4;
             display: grid;
             justify-items: center;
             margin: 8px 0;
@@ -131,10 +133,18 @@ const HTML_TEMPLATE: &str = r#"<!DOCTYPE html>
         .annotation-band > .annotation {
             grid-area: 1 / 1;
         }
+        .highlight-overlay,
         .annotation-overlay {
             position: absolute;
             inset: 0;
             pointer-events: none;
+        }
+        /* From the bottom: the highlights, the texts of the bands (4), and the
+           texts over the terminal. */
+        .highlight-overlay {
+            z-index: 3;
+        }
+        .annotation-overlay {
             z-index: 5;
         }
         .annotation-overlay > .annotation {
@@ -304,27 +314,29 @@ const HTML_TEMPLATE: &str = r#"<!DOCTYPE html>
             };
         }
 
-        // The layer of an annotation. A dim area goes under a box and an arrow, and
-        // these go under a text. Thus a dim area never makes another annotation dim.
+        // The place of an annotation in its area. A dim area goes under a box and an
+        // arrow, thus it never makes them dim. Each text is in a different area.
         function layerOf(annotation) {
-            if (!annotation.highlight) return 2;
-            return annotation.highlight.kind === 'rows' ? 0 : 1;
+            return annotation.highlight && annotation.highlight.kind === 'rows' ? 0 : 1;
         }
 
         // The annotations over and beside the terminal. A text above or below goes
-        // into a band. An overlay text and a highlight go over the screen.
+        // into a band. The highlights go into a layer over the screen, and the
+        // overlay texts go into a second layer.
         class AnnotationLayer {
             constructor(terminal, annotations, duration) {
                 this.terminal = terminal;
                 this.items = [];
-                // The overlay and the bands. Each one is as wide as the screen.
+                // The layers over the screen and the bands. Each one is as wide as
+                // the screen.
                 this.areas = [];
                 this.end = 0;
                 const host = document.getElementById('terminal');
                 let bandAbove = null;
                 let bandBelow = null;
+                let highlights = null;
                 let overlay = null;
-                // The sort is stable, thus in one layer a later annotation is on top.
+                // The sort is stable, thus in one place a later annotation is on top.
                 const list = Array.isArray(annotations) ? [...annotations] : [];
                 list.sort((one, other) => layerOf(one) - layerOf(other));
                 for (const annotation of list) {
@@ -347,25 +359,26 @@ const HTML_TEMPLATE: &str = r#"<!DOCTYPE html>
                     let isOverlay = false;
                     if (position.kind === 'above') {
                         if (!bandAbove) {
-                            bandAbove = document.createElement('div');
-                            bandAbove.className = 'annotation-band';
-                            this.areas.push(bandAbove);
+                            bandAbove = this.makeArea('annotation-band');
                             host.parentNode.insertBefore(bandAbove, host);
                         }
                         bandAbove.appendChild(element);
                     } else if (position.kind === 'below') {
                         if (!bandBelow) {
-                            bandBelow = document.createElement('div');
-                            bandBelow.className = 'annotation-band';
-                            this.areas.push(bandBelow);
+                            bandBelow = this.makeArea('annotation-band');
                             host.parentNode.insertBefore(bandBelow, host.nextSibling);
                         }
                         bandBelow.appendChild(element);
+                    } else if (highlight) {
+                        if (!highlights) {
+                            highlights = this.makeArea('highlight-overlay');
+                            host.appendChild(highlights);
+                        }
+                        highlights.appendChild(element);
+                        isOverlay = true;
                     } else {
                         if (!overlay) {
-                            overlay = document.createElement('div');
-                            overlay.className = 'annotation-overlay';
-                            this.areas.push(overlay);
+                            overlay = this.makeArea('annotation-overlay');
                             host.appendChild(overlay);
                         }
                         overlay.appendChild(element);
@@ -377,7 +390,16 @@ const HTML_TEMPLATE: &str = r#"<!DOCTYPE html>
                 this.layout();
             }
 
-            // Give the overlay and each band the width of the screen, and each text
+            // A new element of the class `className` that `layout` keeps as wide as
+            // the screen.
+            makeArea(className) {
+                const area = document.createElement('div');
+                area.className = className;
+                this.areas.push(area);
+                return area;
+            }
+
+            // Give each layer and each band the width of the screen, and each text
             // the font size of the terminal. Then put each overlay text at its row
             // and column of the screen, and each highlight over its region.
             layout() {
