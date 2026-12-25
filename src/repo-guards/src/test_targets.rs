@@ -112,7 +112,6 @@ pub const ALLOWED_SPLIT_TESTS: &[AllowedPackage] = &[
     AllowedPackage::issue_971("wb"),
     AllowedPackage::issue_971("whyslow"),
     AllowedPackage::issue_971("wn"),
-    AllowedPackage::issue_971("workit"),
     AllowedPackage::issue_971("zth"),
 ];
 

@@ -173,7 +173,7 @@ fn a_package_at_the_search_path_is_a_member_when_the_manifest_lands_elsewhere() 
 
     // The package at the search path holds the directory the manifest lands
     // in, so it is the member cargo calls `.`. How that member reads is the
-    // subject of `tests/output.rs`; this test is about whether the package is
+    // subject of `output.rs`; this test is about whether the package is
     // in the list at all.
     assert_eq!(
         members_of(&root),
