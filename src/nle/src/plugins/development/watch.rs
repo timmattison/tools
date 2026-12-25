@@ -245,8 +245,8 @@ fn problem(folder: &Path, error: &notify::Error) -> String {
         _ => "Correct the cause.",
     };
     format!(
-        "cannot watch the development folder {} ({error}), thus the editor does not load its \
-         changes. {next_step} Then start the editor again.",
+        "cannot watch the development folder {} ({error}), thus the editor can miss a change of a \
+         file in it. {next_step} Then start the editor again.",
         folder.display()
     )
 }
