@@ -30,9 +30,11 @@ its label. A clip that plays nothing gets no line: for example a clip with no
 length, or a clip that a clip on a later track cuts at its start. A blue line
 marks the time of each chapter, with its label on the ruler. A yellow bar at
 the bottom of the tracks marks the time of each annotation, with the first line
-of its text that is not blank. The list shows the same label. A green line marks
-each pause that you added, with the duration of the pause as its label. A purple
-line with a block (`█`) marks each place where a redaction changed the recording.
+of its text that is not blank. The list shows the same label. The bar of a
+highlight shows its kind and its place, for example `Row range: rows 5 to 10`. A
+green line marks each pause that you added, with the duration of the pause as its
+label. A purple line with a block (`█`) marks each place where a redaction changed
+the recording.
 
 - Click **−** or **+** to zoom out or in, or click the tracks and press `-` or
   `+`.
@@ -839,19 +841,33 @@ the playhead. The chapter panel does not read or move the playhead.
 ## Annotations
 
 An annotation is text that a player shows over or beside the terminal for a
-time, for example "This flag enables verbose output". The properties panel
-holds an annotation panel. To add an annotation, type its start, its duration,
-and its text, then click **Add Annotation**. The start and the duration take
-the same forms as the time of a chapter. **Edit** puts an annotation back in
+time, for example "This flag enables verbose output", or a highlight of a region
+of the screen. The properties panel holds an annotation panel. To add an
+annotation, type its start and its duration, select its **Kind**, and fill in the
+fields of that kind. Then click **Add Annotation**. The start and the duration
+take the same forms as the time of a chapter. **Edit** puts an annotation back in
 the form, and **Remove** deletes it. Each change is an edit, thus undo and redo
 include it, and the project file keeps the annotations.
+
+| Kind | What it shows | Fields |
+|---|---|---|
+| **Text** | A text over or beside the terminal. | The text and its look, as the list below says |
+| **Row range** | The rows of the range stay clear, and a dim area covers the other rows. | **First row**, **Last row** |
+| **Box** | A border around a range of rows and columns. | **First row**, **Last row**, **First column**, **Last column**, **Color** |
+| **Arrow** | An arrow of a fixed length that points at a cell. | **Row**, **Column**, **Direction** (the way that it points), **Color** |
+
+A row range, a box, and an arrow are highlights. Row 0 is the top row, column 0
+is the left column, and the last row and the last column are in the region. The
+panel refuses a region whose first row or first column is after the last one. A
+highlight has no text. To give the words, add a text annotation beside it, for
+example a callout box.
 
 A drag of the bar of an annotation on the timeline also changes its start or its
 duration, as the text about that drag above says. If the form edits that
 annotation, the edit stays open. The form takes the start and the duration of the
 drag, and it keeps the other fields that you typed.
 
-The form also sets the look of the annotation:
+The form also sets the look of a text:
 
 - **Position**: **Above** or **Below** puts the text in a band above or below
   the terminal. **Overlay** puts the top-left corner of the box on the cell at
@@ -864,23 +880,29 @@ The form also sets the look of the annotation:
 - **Transition**: **Instant** shows and hides the text at once. **Fade** fades
   it in over the **Fade time** after the start, and out over the same time
   before the end. Each fade lasts at most half the duration, thus the text
-  reaches full opacity.
+  reaches full opacity. A highlight has a transition too.
 
-The buttons **Callout box** and **Subtitle bar** set the look of the form, and
-keep its start, its duration, and its text. A callout box is dark text in a
-yellow box with round corners, over row 1 and column 2. A subtitle bar is white
-text on black in the band below the terminal, at 1.25 times the size of the
-terminal text. Both fade over 0.25 s.
+The preset buttons set the look of the form, and keep its start and its
+duration:
+
+- **Callout box** is dark text in a yellow box with round corners, over row 1 and
+  column 2.
+- **Subtitle bar** is white text on black in the band below the terminal, at 1.25
+  times the size of the terminal text.
+- **Arrow pointer** is a yellow arrow that points left at row 1 and column 2.
+
+Each preset fades over 0.25 s. The first two keep the text of the form. An arrow
+has no text, thus the third one removes it.
 
 The list shows the annotations in the order of their start, with the place of
-each one. An annotation that starts at the end of the timeline or later gets the
+each one. A highlight shows its kind in the list. An annotation that starts at the end of the timeline or later gets the
 note `after the end`, because the render drops it.
 
 When `nle` opens a recording, each annotation of the recording becomes an
 annotation of the project. A start or a duration below zero stops the open, and
 the banner gives the time. An empty text, a duration of 0, a color that is not
-`#rrggbb`, or a style value outside its range also stops the open, and the
-banner gives the reason.
+`#rrggbb`, a style value outside its range, or a region whose first row or first
+column is after the last one also stops the open, and the banner gives the reason.
 
 The start of an annotation is on the timeline before the filters. The render
 moves its start and its end through the filters, as it moves a chapter. Thus a
@@ -898,6 +920,12 @@ thus a small resolution cuts its frame. `beta play` shows the annotations too,
 in the cells of the terminal. The
 [README of beta](../beta/README.md#annotations-in-beta-play) gives its rules. The
 preview pane of `nle` does not draw annotations yet.
+
+Only a web page draws the highlights: the export of a web page in `nle`, and
+`beta export web`. A video and `beta play` leave them out. For an MP4 or a GIF, the
+export bar shows a notice when the project has a highlight. The
+[README of beta](../beta/README.md#highlights-in-the-html-player) gives the rules
+of the draw.
 
 ## The cursor filter
 

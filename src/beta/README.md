@@ -172,6 +172,29 @@ The HTML player keeps its time running after the last event until the last
 annotation ends. The page of a recording with no annotation holds no annotation
 code.
 
+### Highlights in the HTML player
+
+An annotation can hold a highlight of a region of the screen in place of a text.
+Only the HTML player draws the highlights. A video and `beta play` leave them out,
+and the report of `beta export video` says how many highlights are not in the
+video.
+
+- **Row range**: the rows of the range stay clear, and a dim area covers the other
+  rows: black, at an opacity of 0.6. Two row ranges at the same time each cover the
+  rows of the other one.
+- **Box**: a border of 2 px goes around the region, outside its cells.
+- **Arrow**: the tip touches the edge of its cell, and the arrow is outside the
+  cell. Its direction is the way that it points: an arrow with the direction `left`
+  is at the right of its cell. It is 3 cell heights long and 1 cell height wide.
+- **Layers**: a dim area is under each box and each arrow, and these are under each
+  text. Thus a dim area never makes another annotation dim.
+- **Outside the screen**: a row or a column outside the screen becomes the last
+  one.
+- **Fade**: a highlight fades as a text does. Each fade lasts at most half the
+  duration.
+
+### Annotations in a video
+
 A video draws the text of an annotation with the font of the terminal. A band
 makes the frame of a video higher. With `--resolution`, the video keeps the
 exact size, and the terminal and the bands scale down to fit into it. They
@@ -326,6 +349,12 @@ The recording format is JSON-based and compatible with asciinema v2 format struc
       "position": {"kind": "overlay", "row": 2, "column": 10},
       "style": {"background": "#ffd75f", "foreground": "#1e1e1e", "font_scale": 1.0, "corner_radius": 0.5},
       "transition": {"kind": "fade", "seconds": 0.25}
+    },
+    {
+      "start": 5.0,
+      "duration": 3.0,
+      "highlight": {"kind": "rows", "first_row": 5, "last_row": 10},
+      "transition": {"kind": "instant"}
     }
   ]
 }
@@ -339,10 +368,18 @@ Event types:
 label. `beta record` writes no chapters. The `nle` editor writes them, in time
 order. A file with no `chapters` key has no chapters.
 
-`annotations` is optional too. Each annotation has these keys:
+`annotations` is optional too. An annotation holds a text or a highlight. An
+annotation with the two keys `text` and `highlight` is an error. Each annotation
+has these keys:
 
 - `start` and `duration`: the time in seconds from the start of the recording,
-  and how long the text shows.
+  and how long the annotation shows.
+- `transition`: `{"kind": "instant"}`, or `{"kind": "fade", "seconds": S}` for
+  a fade in and a fade out of `S` seconds. Each fade lasts at most half the
+  `duration`.
+
+A text also has these keys:
+
 - `text`: the text. A line end in it starts a new line.
 - `position`: `{"kind": "above"}` or `{"kind": "below"}` for a band above or
   below the terminal, or `{"kind": "overlay", "row": R, "column": C}` for a box
@@ -354,9 +391,16 @@ order. A file with no `chapters` key has no chapters.
   `beta play` does not use these two keys. A
   video with a `background` that is not `#rrggbb` shows the text with no box,
   and a `foreground` that is not `#rrggbb` gives the text color of the theme.
-- `transition`: `{"kind": "instant"}`, or `{"kind": "fade", "seconds": S}` for
-  a fade in and a fade out of `S` seconds. Each fade lasts at most half the
-  `duration`.
+
+A highlight also has the key `highlight`, with one of these values. The first and
+the last row and column are in the region, and `color` is a CSS color:
+
+- `{"kind": "rows", "first_row": R, "last_row": R}` for a range of rows.
+- `{"kind": "box", "first_row": R, "last_row": R, "first_column": C, "last_column": C, "color": "#ff5555"}`
+  for a box around a range of rows and columns.
+- `{"kind": "arrow", "row": R, "column": C, "direction": "left", "color": "#ffd75f"}`
+  for an arrow that points at a cell. `direction` is `up`, `down`, `left`, or
+  `right`.
 
 `beta record` writes no annotations. The `nle` editor writes them, in the order
 of their start.
