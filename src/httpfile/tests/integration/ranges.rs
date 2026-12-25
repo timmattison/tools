@@ -6,8 +6,7 @@
 //! so a second concurrent `cargo test` cannot collide with this one (see
 //! `CLAUDE.md`'s parallel-safety rule).
 
-mod common;
-use common::within_timeout;
+use crate::common::within_timeout;
 
 use std::collections::HashMap;
 use std::io::{Read, Write};

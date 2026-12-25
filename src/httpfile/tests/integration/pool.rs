@@ -10,8 +10,7 @@
 //!
 //! Every server binds `127.0.0.1:0`, and every wait is bounded.
 
-mod common;
-use common::within_timeout;
+use crate::common::within_timeout;
 
 use std::io::{Read, Write};
 use std::net::TcpStream;

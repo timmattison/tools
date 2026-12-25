@@ -1,7 +1,4 @@
 //! Shared helpers for the `httpfile` integration tests.
-//!
-//! This module lives in a `tests/` subdirectory, so it is not a test binary of
-//! its own. Each test binary that declares `mod common;` compiles its own copy.
 
 use std::sync::mpsc;
 use std::time::Duration;
