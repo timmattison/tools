@@ -33,7 +33,8 @@ use gitscratch::Files;
 /// that leaves it pointed at nothing, or at a neighbouring test, is a run
 /// libtest calls a success either way, so `run_child_half` requires the child
 /// to say that it ran rather than trusting this constant to stay current.
-const CHILD_TEST: &str = "fixtures_and_replays_stay_inside_their_own_temporary_directories";
+const CHILD_TEST: &str =
+    "isolation::fixtures_and_replays_stay_inside_their_own_temporary_directories";
 
 /// The subject of the control commit the child makes through
 /// [`TestRepo::try_git`], so the fixture's own log can be asked whether that

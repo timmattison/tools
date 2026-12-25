@@ -18,13 +18,22 @@
 //! one that leaks quietly: it stamps every commit of a run with one identical
 //! timestamp, which reads as an ordinary date.
 //!
-//! It is its own test binary on purpose. The environment is process-wide, so
-//! polluting it deliberately is only safe where nothing else is running — one
-//! test, one process. Cargo gives every integration test file its own binary,
-//! which is exactly that guarantee.
+//! The replay runs in a process of its own on purpose. The environment is
+//! process-wide, and cargo runs the tests of one binary on many threads, so
+//! polluting it deliberately is only safe where nothing else is running. The
+//! test thus starts this binary again as a child process, and it sets the
+//! variables on that child only.
 
-use gitscratch::testing::conflicting_repo;
+use gitscratch::testing::{child_ran, conflicting_repo, run_child_half};
 use gitscratch::Files;
+
+/// Marks the child half of [`REPLAY_TEST`], which runs under the hook's
+/// environment.
+const CHILD_MARKER: &str = "GITSCRATCH_HOOK_ENVIRONMENT_CHILD";
+
+/// The libtest filter for the one test of this file. The compiler does not check
+/// the text, so `run_child_half` requires the child to say that it ran.
+const REPLAY_TEST: &str = "hook_environment::replays_under_the_environment_a_git_hook_hands_down";
 
 /// A timestamp no run of this suite can produce on its own, so a commit that
 /// carries it can only have taken it from the environment.
@@ -36,24 +45,47 @@ use gitscratch::Files;
 /// test that passes for the wrong reason.
 const LEAKED_DATE: &str = "1700000000 +0000";
 
+/// The environment that a git hook hands down, as `(name, value)` pairs.
+///
+/// The first five are exactly what `git commit` exports to a pre-commit hook,
+/// measured rather than imagined. The relative index path is the dangerous one:
+/// it is valid in the repository being committed to and nowhere else, and a
+/// linked worktree's `.git` is a *file*, so anything resolving `.git/index`
+/// inside one fails with "not a directory".
+///
+/// A pre-commit hook is handed the author half only, but the committer half
+/// travels the same way - exported by other hooks, and by plenty of CI - and git
+/// reads both ahead of any configuration.
+const HOOK_ENVIRONMENT: [(&str, &str); 8] = [
+    ("GIT_AUTHOR_NAME", "A Developer"),
+    ("GIT_AUTHOR_EMAIL", "developer@example.com"),
+    ("GIT_AUTHOR_DATE", LEAKED_DATE),
+    ("GIT_INDEX_FILE", ".git/index"),
+    ("GIT_PREFIX", ""),
+    ("GIT_COMMITTER_NAME", "A Developer"),
+    ("GIT_COMMITTER_EMAIL", "developer@example.com"),
+    ("GIT_COMMITTER_DATE", LEAKED_DATE),
+];
+
 #[test]
 fn replays_under_the_environment_a_git_hook_hands_down() {
-    // Exactly what `git commit` exports to a pre-commit hook, measured rather
-    // than imagined. The relative index path is the dangerous one: it is valid
-    // in the repository being committed to and nowhere else, and a linked
-    // worktree's `.git` is a *file*, so anything resolving `.git/index` inside
-    // one fails with "not a directory".
-    std::env::set_var("GIT_AUTHOR_NAME", "A Developer");
-    std::env::set_var("GIT_AUTHOR_EMAIL", "developer@example.com");
-    std::env::set_var("GIT_AUTHOR_DATE", LEAKED_DATE);
-    std::env::set_var("GIT_INDEX_FILE", ".git/index");
-    std::env::set_var("GIT_PREFIX", "");
-    // A pre-commit hook is handed the author half only, but the committer half
-    // travels the same way - exported by other hooks, and by plenty of CI - and
-    // git reads both ahead of any configuration.
-    std::env::set_var("GIT_COMMITTER_NAME", "A Developer");
-    std::env::set_var("GIT_COMMITTER_EMAIL", "developer@example.com");
-    std::env::set_var("GIT_COMMITTER_DATE", LEAKED_DATE);
+    if std::env::var_os(CHILD_MARKER).is_none() {
+        let outcome = run_child_half(REPLAY_TEST, |child| {
+            child.env(CHILD_MARKER, "1").envs(HOOK_ENVIRONMENT);
+        });
+        if let Err(report) = outcome {
+            panic!("a replay did not survive the environment of a git hook:\n{report}");
+        }
+        return;
+    }
+
+    for (name, value) in HOOK_ENVIRONMENT {
+        assert_eq!(
+            std::env::var(name).as_deref(),
+            Ok(value),
+            "the child half did not get {name}, so this test checks nothing"
+        );
+    }
 
     // The fixtures build repositories by running git too, so they have to be as
     // immune as the harness is - a fixture that inherits the environment cannot
@@ -134,4 +166,5 @@ fn replays_under_the_environment_a_git_hook_hands_down() {
         "a commit the harness creates carries the time it was made, on both halves, rather than \
          the timestamp of whatever commit the hook was running for: {identity}"
     );
+    child_ran();
 }

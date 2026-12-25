@@ -20,7 +20,7 @@ use crate::git::Git;
 /// The global configuration of the developer reaches the runner, and some of
 /// its settings change the text of a diff. Each flag above the last one pins
 /// such a setting, so one halt gives the same halt diff on each machine. A
-/// test in `tests/diffs.rs` holds each pin against its setting. One of them,
+/// test in `tests/integration/diffs.rs` holds each pin against its setting. One of them,
 /// `--no-ext-diff`, is a guard that no test can make fail, and `MUTATIONS.md`
 /// says why.
 ///

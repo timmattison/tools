@@ -12,7 +12,7 @@ a test harness wrapped around it.
 The stakes here are higher than usual. `gitscratch` runs git against the
 developer's *real* repository — their branches, their index, their
 half-finished working tree, their hooks — and the only thing making that
-acceptable is `tests/safety.rs`. If those tests can pass while the harness is
+acceptable is `tests/integration/safety.rs`. If those tests can pass while the harness is
 unsafe, the crate has no argument left for why it is allowed to do what it
 does.
 
@@ -22,12 +22,18 @@ red *for the stated reason* rather than incidentally, then restore the source
 and confirm green again. What follows is the record, so the next person does
 not have to re-derive which guard belongs to which test.
 
+The output blocks and the commands of a record stay as they were on the day of
+the run. Until issue #967, each file of the tests was a test binary of its own in
+`tests/`, thus an old record says `tests/pty.rs` and `--test diffs`. That file is
+now `tests/integration/pty.rs`, and the command for one module is
+`cargo test -p gitscratch --test integration diffs::`.
+
 ## The map
 
 | Test | Guard it pins | Where the guard lives | Direction |
 | --- | --- | --- | --- |
 | `never_moves_real_branch_refs_even_when_rebase_update_refs_is_enabled` | `rebase.updateRefs=false` | `src/git.rs`, `Git::safety_config()` — drop the `"rebase.updateRefs=false"` entry | remove |
-| `works_when_the_branches_are_checked_out_in_other_worktrees` | The detached checkout of the branch under replay | `tests/safety.rs`, the `replay()` helper — drop `--detach` from `checkout -q --detach <branch>` | remove |
+| `works_when_the_branches_are_checked_out_in_other_worktrees` | The detached checkout of the branch under replay | `tests/integration/safety.rs`, the `replay()` helper — drop `--detach` from `checkout -q --detach <branch>` | remove |
 | `a_full_simulation_never_moves_real_branch_refs` (`grist`, `tests/safety.rs`) | The detached checkout inside `Scratch::check_out_detached`, which is the one every consumer uses | `src/scratch.rs`, `Scratch::check_out_detached` — drop `--detach` | remove |
 | `never_disturbs_other_worktrees_whose_directories_are_temporarily_missing` | The **absence** of `git worktree prune` in teardown | `src/scratch.rs`, `impl Drop for Scratch` — add a `worktree prune` after the `worktree remove --force` | **add** |
 | `never_records_a_rerere_preimage_even_when_rerere_is_enabled` | `rerere.enabled=false`, `rerere.autoupdate=false` | `src/git.rs`, `Git::safety_config()` — drop both entries | remove |
@@ -42,10 +48,10 @@ not have to re-derive which guard belongs to which test.
 | `an_argument_cannot_aim_the_runner_at_another_repository` | The same parameter, against `-C` rather than against `-c` | `src/git.rs`, `Git::command` — the same mutation | widen |
 | `resolves_a_revision_that_names_a_commit_to_its_full_id` | `--verify`, which makes git answer with one commit id or fail | `src/git.rs`, `Git::rev_parse` — drop the `"--verify"` argument | remove |
 | `refuses_a_revision_that_starts_with_a_dash_rather_than_echoing_it_back` | The pair `--verify --end-of-options`, which is how the pre-flight asks a question git can refuse | `src/git.rs`, `Git::rev_parse` — drop both arguments | remove |
-| `scratch_refuses_a_revision_that_starts_with_a_dash_rather_than_building_one_at_head` (`tests/repo.rs`) | `--end-of-options` ahead of the two positionals of `worktree add` | `src/scratch.rs`, `Scratch::create` — drop the argument | remove |
+| `scratch_refuses_a_revision_that_starts_with_a_dash_rather_than_building_one_at_head` (`tests/integration/repo.rs`) | `--end-of-options` ahead of the two positionals of `worktree add` | `src/scratch.rs`, `Scratch::create` — drop the argument | remove |
 | `refuses_an_upstream_that_starts_with_a_dash_rather_than_replaying_onto_the_root` | `--end-of-options` ahead of the upstream of `rebase` | `src/scratch.rs`, `Scratch::replay_rebase_within` — drop the argument | remove |
-| `refuses_a_branch_that_starts_with_a_dash_by_name_rather_than_blaming_the_worktree` (`tests/merges.rs`) | `--end-of-options` ahead of the branch of `merge` | `src/scratch.rs`, `Scratch::replay_merge_capturing`, the one merge behind both merge entrances — drop the argument | remove |
-| `a_merge_of_a_branch_already_in_head_is_clean` (`tests/merges.rs`) | The **absence** of a `MERGE_HEAD` check on the merge replay's success path, which is what lets a branch already contained in HEAD come back clean | `src/scratch.rs`, `Scratch::replay_merge_capturing` — require `rev-parse -q --verify MERGE_HEAD` to succeed before the early return | **add** |
+| `refuses_a_branch_that_starts_with_a_dash_by_name_rather_than_blaming_the_worktree` (`tests/integration/merges.rs`) | `--end-of-options` ahead of the branch of `merge` | `src/scratch.rs`, `Scratch::replay_merge_capturing`, the one merge behind both merge entrances — drop the argument | remove |
+| `a_merge_of_a_branch_already_in_head_is_clean` (`tests/integration/merges.rs`) | The **absence** of a `MERGE_HEAD` check on the merge replay's success path, which is what lets a branch already contained in HEAD come back clean | `src/scratch.rs`, `Scratch::replay_merge_capturing` — require `rev-parse -q --verify MERGE_HEAD` to succeed before the early return | **add** |
 | `pins_automatic_maintenance_off_even_when_the_repository_turns_it_on` | `maintenance.auto=false`, the switch on automatic maintenance that `gc.auto=0` does not reach | `src/git.rs`, `Git::safety_config()` — drop the entry | remove |
 | `pins_the_filesystem_monitor_off_even_when_the_repository_names_one` | `core.fsmonitor=false`, the one program git runs that the redirected `core.hooksPath` cannot take away | `src/git.rs`, `Git::safety_config()` — drop the entry | remove |
 | `pins_merge_preserving_rebase_off_even_when_the_repository_turns_it_on` | `rebase.rebaseMerges=false`, which keeps a merge commit off the replay's todo list | `src/git.rs`, `Git::safety_config()` — drop the entry | remove |
@@ -55,36 +61,36 @@ not have to re-derive which guard belongs to which test.
 | `a_bracket_run_that_is_not_a_marker_does_not_count_as_a_conflict_region` | The exact marker shape — seven brackets, then a space or the end of the line | `src/scratch.rs`, `is_conflict_marker` — take the answer from `starts_with` and drop the test on what follows the run | widen |
 | `an_opening_marker_with_no_closing_one_does_not_count_as_a_conflict_region` | The closed-region rule, which is what makes an unpaired marker file content rather than a cost | `src/scratch.rs`, `count_conflict_hunks` — count the lines that open a region instead of the pairs that close one | widen |
 | `refuses_a_merge_commit_at_a_halt_rather_than_reading_it_as_a_commit_that_changes_nothing` (`src/scratch.rs`) | The parent count read ahead of both probes, which refuses a merge commit at a halt whatever the configuration says | `src/scratch.rs`, `stopped_commit_is_already_in_head` — drop the `stopped_commit_parent_count` call and the `ensure!` under it | remove |
-| `refuses_to_report_a_cost_when_a_clean_pick_of_a_submodule_pointer_could_not_be_committed` (`tests/halts.rs`) | `--ignore-submodules=none` on the porcelain half of the empty-commit probe, which is what makes both halves read one tree under one set of rules | `src/scratch.rs`, `stopped_commit_is_already_in_head` — drop the argument from the `git diff` invocation | remove |
-| `refuses_to_report_a_cost_when_a_clean_pick_of_a_root_commit_could_not_be_committed` (`tests/halts.rs`) | `--root` on the plumbing half of the empty-commit probe, which is what makes `diff-tree` name the paths a commit with no parent adds | `src/scratch.rs`, `stopped_commit_is_already_in_head` — drop the argument from the `diff-tree` invocation | remove |
+| `refuses_to_report_a_cost_when_a_clean_pick_of_a_submodule_pointer_could_not_be_committed` (`tests/integration/halts.rs`) | `--ignore-submodules=none` on the porcelain half of the empty-commit probe, which is what makes both halves read one tree under one set of rules | `src/scratch.rs`, `stopped_commit_is_already_in_head` — drop the argument from the `git diff` invocation | remove |
+| `refuses_to_report_a_cost_when_a_clean_pick_of_a_root_commit_could_not_be_committed` (`tests/integration/halts.rs`) | `--root` on the plumbing half of the empty-commit probe, which is what makes `diff-tree` name the paths a commit with no parent adds | `src/scratch.rs`, `stopped_commit_is_already_in_head` — drop the argument from the `diff-tree` invocation | remove |
 | Nothing — see the record below | The round charged for a `--skip`, which no reachable replay can be shown to spend | `src/scratch.rs`, `Scratch::replay_rebase_within` — move `rounds += 1` from the top of the loop into the `Halt::Conflict` arm | narrow |
 | `a_path_that_ends_in_whitespace_comes_back_with_that_whitespace_intact` | `Git::path`, the byte-for-byte read of the one path git printed | `src/git.rs`, `Git::path` — read the answer the way `Git::run` reads one, `String::from_utf8_lossy(&output.stdout).trim()` in place of the one-newline strip | redirect |
-| `uncommitted_files_counts_a_staged_copy_as_the_one_file_it_is` (`tests/repo.rs`) | The copy letter in the pairing that skips the second field of a copy record | `src/repo.rs`, `moved_from_elsewhere` — drop the `b'C'` arm from the `any` predicate | remove |
-| `uncommitted_files_counts_a_working_tree_rename_and_copy_as_the_files_they_are` (`tests/repo.rs`) | The second status byte, the working-tree column, which carries the letter as readily as the index one | `src/repo.rs`, `moved_from_elsewhere` — reduce `[record.first(), record.get(1)]` to `[record.first()]` | narrow |
+| `uncommitted_files_counts_a_staged_copy_as_the_one_file_it_is` (`tests/integration/repo.rs`) | The copy letter in the pairing that skips the second field of a copy record | `src/repo.rs`, `moved_from_elsewhere` — drop the `b'C'` arm from the `any` predicate | remove |
+| `uncommitted_files_counts_a_working_tree_rename_and_copy_as_the_files_they_are` (`tests/integration/repo.rs`) | The second status byte, the working-tree column, which carries the letter as readily as the index one | `src/repo.rs`, `moved_from_elsewhere` — reduce `[record.first(), record.get(1)]` to `[record.first()]` | narrow |
 | The ` ```compile_fail ` doc-test on `Scratch` (`src/scratch.rs`) | The runner staying inside the crate — a consumer is never *handed* one, which is the half `Git::new` being crate-private does not cover | `src/scratch.rs`, `Scratch::git` — put the `pub` back | remove |
 | The ` ```compile_fail ` doc-test on `Conflicts` (`src/scratch.rs`) | A cost being measured rather than stated — a released binary has no ungated route to a `Conflicts` that claims one, `Conflicts::nothing_replayed` being a seed for a fold and clean because nothing has run yet | `src/scratch.rs`, the `Conflicts` derive — put `Default` back | **add** |
-| `fixtures_and_replays_stay_inside_their_own_temporary_directories` (`tests/isolation.rs`) | The environment sweep at `TestRepo::git_with_stdin`, the spawn that pipes a record in on stdin | `src/testing.rs`, `TestRepo::git_with_stdin` — replace `childenv::fixture_command("git")` with a raw `std::process::Command::new("git")` | remove |
-| `fixtures_and_replays_stay_inside_their_own_temporary_directories` (`tests/isolation.rs`) | The environment sweep at `DetachedGitDirRepo::run`, which the `--git-dir` and `--work-tree` arguments on that command line do not stand in for | `src/testing.rs`, `DetachedGitDirRepo::run` — replace `childenv::fixture_command("git")` with a raw `std::process::Command::new("git")` | remove |
+| `fixtures_and_replays_stay_inside_their_own_temporary_directories` (`tests/integration/isolation.rs`) | The environment sweep at `TestRepo::git_with_stdin`, the spawn that pipes a record in on stdin | `src/testing.rs`, `TestRepo::git_with_stdin` — replace `childenv::fixture_command("git")` with a raw `std::process::Command::new("git")` | remove |
+| `fixtures_and_replays_stay_inside_their_own_temporary_directories` (`tests/integration/isolation.rs`) | The environment sweep at `DetachedGitDirRepo::run`, which the `--git-dir` and `--work-tree` arguments on that command line do not stand in for | `src/testing.rs`, `DetachedGitDirRepo::run` — replace `childenv::fixture_command("git")` with a raw `std::process::Command::new("git")` | remove |
 | `a_child_half_that_ran_another_test_is_not_taken_for_the_one_that_was_named` (`src/testing.rs`) | The `CHILD_RAN` sentinel, which is a child half's proof that its own body ran | `src/testing.rs`, `run_child_half` — accept a child whose stdout holds `1 passed` instead of requiring the sentinel | narrow |
-| `uncommitted_files_refuses_a_repository_with_no_working_tree` (`tests/repo.rs`) | The failure `Repo::uncommitted_files` answers with where git has no working tree to read | `src/repo.rs`, `Repo::uncommitted_files` — take the status with `unwrap_or_default()` in place of `?` | narrow |
+| `uncommitted_files_refuses_a_repository_with_no_working_tree` (`tests/integration/repo.rs`) | The failure `Repo::uncommitted_files` answers with where git has no working tree to read | `src/repo.rs`, `Repo::uncommitted_files` — take the status with `unwrap_or_default()` in place of `?` | narrow |
 | `every_identity_variable_is_settled_on_the_command_the_runner_builds` | The two `env_remove` calls that take `GIT_AUTHOR_DATE` and `GIT_COMMITTER_DATE` off every command, which is the half of the restated identity a commit cannot show | `src/git.rs`, `Git::command` — drop both calls | remove |
 | `refuses_an_empty_hooks_path_rather_than_resolving_a_hook_outside_the_repository` | The refusal of an empty `hooks_path`, which git resolves at the root of the file system rather than at nothing | `src/git.rs`, `Git::new` — drop the `assert!` | remove |
 | `sheds_every_inherited_git_variable_and_nothing_else` (`src/childenv/tests/inherited-environment.rs`) | The `GIT_` prefix, which is the whole of what the scrub covers beyond a list of names | `src/childenv/src/lib.rs`, `rule_sheds` — narrow the prefix test back to a fifteen-name list | narrow |
-| `each_halt_diff_holds_the_markers_of_its_own_region` (`tests/diffs.rs`) | The capture above `git add -A` in the rebase loop, which reads a stop before the replay stages its markers | `src/scratch.rs`, `Scratch::replay_rebase_within` — move the capture block below `git.run("add", &["-A"])` | move |
+| `each_halt_diff_holds_the_markers_of_its_own_region` (`tests/integration/diffs.rs`) | The capture above `git add -A` in the rebase loop, which reads a stop before the replay stages its markers | `src/scratch.rs`, `Scratch::replay_rebase_within` — move the capture block below `git.run("add", &["-A"])` | move |
 | Nothing — see the record below | `--diff-filter=U` in `DIFF_AT_HALT`, which keeps a halt diff to the files the counter reads | `src/diffs.rs`, `DIFF_AT_HALT` — drop the entry | remove |
-| `a_replay_that_does_not_halt_captures_no_halt_diff` (`tests/diffs.rs`) | The merge capture below the early return for a merge git completed, which keeps a clean merge free of halt diffs | `src/scratch.rs`, `Scratch::replay_merge_capturing` — move the capture block above `if outcome.success` | move |
-| `a_halt_diff_holds_no_color_code_whatever_the_color_settings_say` (`tests/diffs.rs`) | `--no-color` in `DIFF_AT_HALT`, which keeps the color codes of `color.ui=always` and `color.diff=always` out of the capture | `src/diffs.rs`, `DIFF_AT_HALT` — drop the entry | remove |
-| `a_halt_diff_is_not_lost_to_a_textconv_program_that_fails` (`tests/diffs.rs`) | `--no-textconv` in `DIFF_AT_HALT`, which keeps the capture from running the textconv program of a diff driver | `src/diffs.rs`, `DIFF_AT_HALT` — drop the entry | remove |
-| `a_halt_diff_carries_three_lines_of_context_whatever_diff_context_says` (`tests/diffs.rs`) | `-U3` in `DIFF_AT_HALT`, which gives each machine git's default of three context lines | `src/diffs.rs`, `DIFF_AT_HALT` — drop the entry | remove |
-| `a_halt_diff_names_its_file_with_the_default_prefixes_whatever_the_prefix_settings_say` (`tests/diffs.rs`) | `--default-prefix` in `DIFF_AT_HALT`, which gives back `a/` and `b/` under each of the four prefix settings | `src/diffs.rs`, `DIFF_AT_HALT` — drop the entry | remove |
-| `a_halt_diff_abbreviates_each_id_to_git_s_default_length_whatever_core_abbrev_says` (`tests/diffs.rs`) | `core.abbrev=auto`, which gives the ids on the `index` line of a halt diff git's default length | `src/git.rs`, `Git::safety_config()` — drop the entry | remove |
-| `a_halt_diff_names_a_signed_stopped_commit_on_one_line_whatever_log_show_signature_says` (`tests/diffs.rs`) | `log.showSignature=false`, which keeps the signature line of a signed stopped commit out of its name | `src/git.rs`, `Git::safety_config()` — drop the entry | remove |
+| `a_replay_that_does_not_halt_captures_no_halt_diff` (`tests/integration/diffs.rs`) | The merge capture below the early return for a merge git completed, which keeps a clean merge free of halt diffs | `src/scratch.rs`, `Scratch::replay_merge_capturing` — move the capture block above `if outcome.success` | move |
+| `a_halt_diff_holds_no_color_code_whatever_the_color_settings_say` (`tests/integration/diffs.rs`) | `--no-color` in `DIFF_AT_HALT`, which keeps the color codes of `color.ui=always` and `color.diff=always` out of the capture | `src/diffs.rs`, `DIFF_AT_HALT` — drop the entry | remove |
+| `a_halt_diff_is_not_lost_to_a_textconv_program_that_fails` (`tests/integration/diffs.rs`) | `--no-textconv` in `DIFF_AT_HALT`, which keeps the capture from running the textconv program of a diff driver | `src/diffs.rs`, `DIFF_AT_HALT` — drop the entry | remove |
+| `a_halt_diff_carries_three_lines_of_context_whatever_diff_context_says` (`tests/integration/diffs.rs`) | `-U3` in `DIFF_AT_HALT`, which gives each machine git's default of three context lines | `src/diffs.rs`, `DIFF_AT_HALT` — drop the entry | remove |
+| `a_halt_diff_names_its_file_with_the_default_prefixes_whatever_the_prefix_settings_say` (`tests/integration/diffs.rs`) | `--default-prefix` in `DIFF_AT_HALT`, which gives back `a/` and `b/` under each of the four prefix settings | `src/diffs.rs`, `DIFF_AT_HALT` — drop the entry | remove |
+| `a_halt_diff_abbreviates_each_id_to_git_s_default_length_whatever_core_abbrev_says` (`tests/integration/diffs.rs`) | `core.abbrev=auto`, which gives the ids on the `index` line of a halt diff git's default length | `src/git.rs`, `Git::safety_config()` — drop the entry | remove |
+| `a_halt_diff_names_a_signed_stopped_commit_on_one_line_whatever_log_show_signature_says` (`tests/integration/diffs.rs`) | `log.showSignature=false`, which keeps the signature line of a signed stopped commit out of its name | `src/git.rs`, `Git::safety_config()` — drop the entry | remove |
 | Nothing — see the record below | `--no-ext-diff` in `DIFF_AT_HALT`, which keeps the capture from running the program that `diff.external` names | `src/diffs.rs`, `DIFF_AT_HALT` — drop the entry | remove |
-| `a_child_whose_stdout_is_on_the_terminal_sees_a_terminal` (`tests/pty.rs`) | The copy of the slave end that `Pty::run_with_stdout_on_terminal` gives the child as standard output, which is what a tool reads as a terminal | `src/testing/pty.rs`, `Pty::run_with_stdout_on_terminal` — give the child `Stdio::piped()` in place of the copy | redirect |
-| `the_newlines_of_the_child_come_back_unchanged` (`tests/pty.rs`) | Output processing off, which keeps the terminal from turning a newline into a carriage return and a newline | `src/testing/pty.rs`, `Pty::open` — drop `modes.c_oflag &= !libc::OPOST` | remove |
-| `output_far_bigger_than_any_buffer_comes_back_whole_on_both_streams` (`tests/pty.rs`), which hangs and does not fail — see the record below | The reader thread of the master end, which reads the terminal while the calling thread reads standard error | `src/testing/pty.rs`, `Pty::run_with_stdout_on_terminal` — join the reader before `wait_with_output` reads standard error | move |
-| `the_controlling_terminal_of_the_child_is_the_terminal_at_its_opened_size` (`tests/pty.rs`) | The claim of the controlling terminal in the run, which aims `/dev/tty` of the child at the pseudo-terminal | `src/testing/pty.rs`, `Pty::run_with_stdout_on_terminal` — drop the `give_as_controlling_terminal` call | remove |
-| `the_terminal_reaches_the_child_on_its_standard_streams_alone` (`tests/pty-descriptors.rs`) | The close-on-exec flag on both ends, which keeps a copy of the terminal out of every child that a test does not give it to | `src/testing/pty.rs`, `Pty::open` — drop the `fcntl` loop | remove |
+| `a_child_whose_stdout_is_on_the_terminal_sees_a_terminal` (`tests/integration/pty.rs`) | The copy of the slave end that `Pty::run_with_stdout_on_terminal` gives the child as standard output, which is what a tool reads as a terminal | `src/testing/pty.rs`, `Pty::run_with_stdout_on_terminal` — give the child `Stdio::piped()` in place of the copy | redirect |
+| `the_newlines_of_the_child_come_back_unchanged` (`tests/integration/pty.rs`) | Output processing off, which keeps the terminal from turning a newline into a carriage return and a newline | `src/testing/pty.rs`, `Pty::open` — drop `modes.c_oflag &= !libc::OPOST` | remove |
+| `output_far_bigger_than_any_buffer_comes_back_whole_on_both_streams` (`tests/integration/pty.rs`), which hangs and does not fail — see the record below | The reader thread of the master end, which reads the terminal while the calling thread reads standard error | `src/testing/pty.rs`, `Pty::run_with_stdout_on_terminal` — join the reader before `wait_with_output` reads standard error | move |
+| `the_controlling_terminal_of_the_child_is_the_terminal_at_its_opened_size` (`tests/integration/pty.rs`) | The claim of the controlling terminal in the run, which aims `/dev/tty` of the child at the pseudo-terminal | `src/testing/pty.rs`, `Pty::run_with_stdout_on_terminal` — drop the `give_as_controlling_terminal` call | remove |
+| `the_terminal_reaches_the_child_on_its_standard_streams_alone` (`tests/integration/pty_descriptors.rs`) | The close-on-exec flag on both ends, which keeps a copy of the terminal out of every child that a test does not give it to | `src/testing/pty.rs`, `Pty::open` — drop the `fcntl` loop | remove |
 
 ## What keeps each test honest
 
@@ -147,7 +153,7 @@ registry that reports everything as fine is worth less than no registry at all.
 | `refuses_to_report_a_cost_when_a_clean_pick_of_a_submodule_pointer_could_not_be_committed` | The stopped commit is asked of `diff-tree` first and must touch exactly one path — "the stopped commit has to touch the submodule pointer and nothing else; an ordinary path beside it comes back from the porcelain whatever the setting says, carries the refusal on its own, and leaves what the pointer costs invisible". An ordinary path alongside is what would let this test pass without the pointer ever mattering. | **Full.** Plain git, through the fixture, is asked for `diff --name-only branch~1 branch` and must answer with nothing — "`diff.ignoreSubmodules=all` is not hiding the pointer from `git diff`, so this test could only pass vacuously; the porcelain reported {porcelain:?} for a commit the plumbing reports {bumped:?} for". That silence *is* the hazard: it is the second probe's whole answer under the developer's own configuration, and it is demonstrated before the replay is asked anything. The fixture arms the setting itself rather than reading it out of `~/.gitconfig`, so the control holds on a machine whose developer has never set the key. |
 | `refuses_to_report_a_cost_when_a_clean_pick_of_a_root_commit_could_not_be_committed` | The branch's only commit is read back through plain git and must list exactly one field — its own id, and no parent — "the branch's only commit has to be a root commit ... or there is nothing here for `--root` to be load-bearing about". A commit with a parent is a commit `--root` changes no answer for. | **Full, in both directions.** `git diff-tree`, asked through the fixture with the arguments the probe really uses and `--root` left off, must answer with nothing for that commit — "`diff-tree` no longer stays silent about a root commit, so this test could only pass vacuously; that silence is what makes a probe without `--root` read a whole history as a commit that changes nothing". The same call *with* the flag must then name the path the commit adds, so the control proves what the flag buys as well as what its absence costs. The silence is the hazard, demonstrated before the replay is asked anything. |
 | `pins_automatic_maintenance_off_even_when_the_repository_turns_it_on` | The fixture sets `maintenance.auto true` in its own repository, and the value is read back before the runner is asked anything. | **Full.** That read-back *is* the arming: plain git, through the fixture, must answer `true` — "the fixture does not hold `maintenance.auto=true`, so there is nothing here for the runner to override and the assertion below is measured against nothing". A key the fixture never took is a key the runner cannot be shown to override. What is **not** armed, and cannot be here, is the damage: the chain from git's `run_auto_maintenance` to a prefetch that writes `refs/prefetch/*` is read from git's source, and arming it would need a developer who has run `git maintenance start` and a remote to fetch from. This test pins the pin, not the consequence, and says so. |
-| `pins_the_filesystem_monitor_off_even_when_the_repository_names_one` | The fixture sets `core.fsmonitor .git/hooks/fsmonitor-watchman`, the classic watchman spelling, and the value is read back first. | **Full, for the pin.** Plain git must answer with that path before the runner is asked. The same limit as the row above applies to the *consequence*: proving git would execute the named program means letting a replay execute a program on the developer's machine, which no fixture here may do. `tests/safety.rs` cannot cover this route either — its planted hooks all live under `core.hooksPath`, and this program is executed directly — which is the reason the pin is asserted here at all. |
+| `pins_the_filesystem_monitor_off_even_when_the_repository_names_one` | The fixture sets `core.fsmonitor .git/hooks/fsmonitor-watchman`, the classic watchman spelling, and the value is read back first. | **Full, for the pin.** Plain git must answer with that path before the runner is asked. The same limit as the row above applies to the *consequence*: proving git would execute the named program means letting a replay execute a program on the developer's machine, which no fixture here may do. `tests/integration/safety.rs` cannot cover this route either — its planted hooks all live under `core.hooksPath`, and this program is executed directly — which is the reason the pin is asserted here at all. |
 | `pins_merge_preserving_rebase_off_even_when_the_repository_turns_it_on` | The fixture sets `rebase.rebaseMerges true` and the value is read back first. | **Full, and the consequence was executed out of band.** The read-back arms the pin. The hazard behind it was watched by hand on git 2.55: a branch carrying a merge, rebased onto a moved base under `-c rebase.rebaseMerges=true`, comes out still carrying the merge (`git rev-list --min-parents=2 --count` answers 1), so a developer's own configuration really does put a merge commit on a replay's todo list. That demonstration is a shell session rather than an assertion, because a merge on the todo list only becomes a halt in a repository built to conflict at it, and the reviewer who found this could not construct one. |
 | `pins_the_conflict_style_even_when_the_repository_asks_for_diff3` | The fixture sets `merge.conflictStyle diff3` and the value is read back first. | **Full, for the pin.** Plain git must answer `diff3` before the runner is asked anything — "the fixture does not hold `merge.conflictStyle=diff3`, so there is nothing here for the runner to override and the assertion below is measured against nothing". What the *style* does was executed out of band rather than asserted: a merge run under each setting was read, and `diff3` was watched to put the base version between a `|||||||` line and the `=======` one. Arming that inside the test means a fixture whose base carries a line reading as a marker, which measures the counter rather than the pin, and the counter has two tests of its own below. |
 | `pins_signature_verification_off_even_when_the_repository_turns_it_on` | The fixture sets `merge.verifySignatures true` and the value is read back first. | **Full, for the pin.** Plain git must answer `true` before the runner is asked anything — "the fixture does not hold `merge.verifySignatures=true`, so there is nothing here for the runner to override and the assertion below is measured against nothing". What the *setting* does was executed out of band rather than asserted: a merge run under `-c merge.verifySignatures=true` on git 2.55 was watched to exit 128 with `fatal: Commit <sha> does not have a GPG signature.` and to leave no unmerged path behind it. Arming that inside the test means a replay built to fail on purpose, which measures the merge replay's refusal rather than the pin — and the rebase replay could not show it at all, since rebase reads no such key. |
@@ -159,13 +165,13 @@ registry that reports everything as fine is worth less than no registry at all.
 | `uncommitted_files_counts_a_staged_copy_as_the_one_file_it_is` | The fixture commits `big.txt`, so a copy has a source, and it stages the modification of that source that copy detection needs. Two untracked files sit beside the copy, so the count fails from both directions: pair nothing and the answer is 5, pair every record and it is 3, and only a count that pairs exactly the copy gives 4. | **Full.** Plain git, through the fixture, must report `C  copy.txt`, NUL, `big.txt` — "copy detection is not armed, so this test could only pass vacuously". That control is not a formality: git reports an undetected copy as `A  copy.txt`, one field for one file, so the closing count comes out right while the pairing never runs. The fixture arms `status.renames = copies` in its own repository rather than reading it out of `~/.gitconfig`, so the control holds on a machine whose developer has never set the key. |
 | `uncommitted_files_counts_a_working_tree_rename_and_copy_as_the_files_they_are` | The two files the fixture commits hold content of their own, because git pairs a copy with whichever source matches it best and two files spelled alike let it report the rename and the copy against one name — which is what the first draft of this fixture did. Two untracked files sit beside the pair, so the count fails from both directions: 7 with no pairing, 4 with every record paired, 5 only for a count that pairs exactly the two working-tree records. | **Full.** Plain git, through the fixture, must report ` R moved.txt`, NUL, `big.txt` and ` C other-copy.txt`, NUL, `other.txt` — "git no longer reports that in the working-tree column, so this test could only pass vacuously". Without the detection an undetected move is a delete beside an untracked file, which is two fields for two files and never pairs, so the control is what proves the second status byte is under test at all. The `git add -N` that arms it is the everyday route: `git add -p` records the same intent-to-add entry for a new file. |
 | `uncommitted_files_refuses_a_repository_with_no_working_tree` | `Repo::open` on the bare clone must succeed, so what the count refuses below is a repository with no working tree rather than a directory that is no repository at all. `TestRepo::bare_clone` proves its own premise as well: it points HEAD at the branch it was asked for and resolves it, so a `head` that names nothing fails while the fixture is being built. | **Structural.** Git refuses `status` in a repository with no working tree by construction, so a fixture has nothing to arm. What a control adds is that same refusal read back through plain git, and `BareRepo` hands back no runner to ask with — it is a path and a `TempDir`. The mutation record below is the out-of-band substitute. |
-| `a_halt_diff_holds_no_color_code_whatever_the_color_settings_say` (`tests/diffs.rs`) | `conflicting_repo_with` reads each setting back through plain git before the test uses the fixture — "the fixture does not hold `{key}={value}`, so there is nothing here for a pin to override and the assertions below are measured against nothing". The armed control also reads the branch, `HEAD` and `status` of the fixture before it starts, and asserts all three again after it puts the fixture back, so the replay does not read what the control left. | **Full, once for each setting.** `plain_diff_at_a_real_halt` makes the halt that the merge replay makes, with plain git in the fixture: `merge --no-commit --no-ff right` on `left`. The merge must fail and leave an unmerged path, so the control reads a real halt and not a refusal. Plain `git diff --diff-filter=U` there must hold an ESC byte — "`{key}={value}` puts no color code into plain `git diff` through a pipe, so this test could only pass vacuously". This control passes no `--no-color`, because the codes are what it reads. |
-| `a_halt_diff_is_not_lost_to_a_textconv_program_that_fails` (`tests/diffs.rs`) | The same read-back of `diff.hostile.textconv=false`. The `.gitattributes` commit on `left` goes through `TestRepo::commit_file`, which panics when git refuses it. | **Full.** Plain `git diff --diff-filter=U` at the real halt, under `LC_ALL=C`, must fail and say `unable to read files to diff` — "a textconv program that fails does not stop plain `git diff` with `unable to read files to diff`, so this test could only pass vacuously". The words are part of the assertion, so a diff that failed for another reason does not arm it. A second control holds the other side: the plain entrance on a fresh copy of the fixture must count what the capturing entrance counts. |
-| `a_halt_diff_carries_three_lines_of_context_whatever_diff_context_says` (`tests/diffs.rs`) | The same read-back of `diff.context=0`. | **Full.** Plain `git diff --no-color --diff-filter=U` at the real halt must show fewer than three lines on each side of the region — "`diff.context=0` takes no context line out of plain `git diff`, so this test could only pass vacuously". The assertion then asks for exactly three on each side, and for a context line in each place, so a capture with more context fails it too. |
-| `a_halt_diff_names_its_file_with_the_default_prefixes_whatever_the_prefix_settings_say` (`tests/diffs.rs`) | The same read-back, once for each of the four settings. | **Full, once for each setting.** Plain `git diff --no-color --diff-filter=U` at the real halt must print two file header lines that are not `--- a/shared.txt` and `+++ b/shared.txt` — "`{key}={value}` leaves plain `git diff` with git's default prefixes, so this test could only pass vacuously". Both sides read the header lines above the first hunk header, so a content line that reads like a header cannot stand in for one. The loop stops at the first setting that fails, so the record below narrows it to each setting in turn. |
-| `a_halt_diff_abbreviates_each_id_to_git_s_default_length_whatever_core_abbrev_says` (`tests/diffs.rs`) | The same read-back of `core.abbrev=12`. | **Full.** Plain `git diff --no-color --diff-filter=U` at the real halt must print three ids of 12 digits on its `index` line — "`core.abbrev=12` does not lengthen the ids on the `index` line of plain `git diff`, so this test could only pass vacuously". The assertion asks for three ids of seven hex digits. Seven is what `auto` gives a repository with as few objects as this fixture, so the number is a fact about the fixture as well as about git. |
-| `a_halt_diff_names_a_signed_stopped_commit_on_one_line_whatever_log_show_signature_says` (`tests/diffs.rs`) | The same read-back of `log.showSignature=true`. `ssh-keygen` must make the key and exit 0, and `commit --amend -S` must exit 0, so a machine that cannot sign fails the test with a message and does not skip it. The expected name must be one line that is not empty — "`--no-show-signature` gave no one-line name for the signed commit, so there is no name here to compare the halt diff against". | **Full.** Plain `git log -1 --format=%h %s left` in the fixture must write more than one line, and one line must name the principal of the allowed-signers file — "`log.showSignature=true` puts no signature line above the name of a signed commit in plain `git log`, so this test could only pass vacuously". The principal comes from the fixture, so the extra line is the check of this signature and no other line. The expected name comes from the runner with `--no-show-signature`, so both names take one `core.abbrev`. |
-| `a_halt_diff_runs_no_external_diff_program_whatever_diff_external_names` (`tests/diffs.rs`) | The program goes into the git directory of the fixture as an executable file, and `diff.external` names it in the fixture's own configuration. The control removes its sentinel through `remove_file`, which panics when there is none to remove, so the closing assertion starts from no sentinel. | **Full for the setting. The hazard at a halt cannot be armed.** Plain git, through the fixture, runs an ordinary diff of two commits, and the program must leave its sentinel — "`diff.external` did not run its program for an ordinary diff of two commits, so the setting is not live and this test could only pass vacuously". That proves the setting is live and the script works. Git 2.55 runs no external diff program for a combined diff, so the capture leaves no sentinel with the flag or without it. The record below is that measurement. |
+| `a_halt_diff_holds_no_color_code_whatever_the_color_settings_say` (`tests/integration/diffs.rs`) | `conflicting_repo_with` reads each setting back through plain git before the test uses the fixture — "the fixture does not hold `{key}={value}`, so there is nothing here for a pin to override and the assertions below are measured against nothing". The armed control also reads the branch, `HEAD` and `status` of the fixture before it starts, and asserts all three again after it puts the fixture back, so the replay does not read what the control left. | **Full, once for each setting.** `plain_diff_at_a_real_halt` makes the halt that the merge replay makes, with plain git in the fixture: `merge --no-commit --no-ff right` on `left`. The merge must fail and leave an unmerged path, so the control reads a real halt and not a refusal. Plain `git diff --diff-filter=U` there must hold an ESC byte — "`{key}={value}` puts no color code into plain `git diff` through a pipe, so this test could only pass vacuously". This control passes no `--no-color`, because the codes are what it reads. |
+| `a_halt_diff_is_not_lost_to_a_textconv_program_that_fails` (`tests/integration/diffs.rs`) | The same read-back of `diff.hostile.textconv=false`. The `.gitattributes` commit on `left` goes through `TestRepo::commit_file`, which panics when git refuses it. | **Full.** Plain `git diff --diff-filter=U` at the real halt, under `LC_ALL=C`, must fail and say `unable to read files to diff` — "a textconv program that fails does not stop plain `git diff` with `unable to read files to diff`, so this test could only pass vacuously". The words are part of the assertion, so a diff that failed for another reason does not arm it. A second control holds the other side: the plain entrance on a fresh copy of the fixture must count what the capturing entrance counts. |
+| `a_halt_diff_carries_three_lines_of_context_whatever_diff_context_says` (`tests/integration/diffs.rs`) | The same read-back of `diff.context=0`. | **Full.** Plain `git diff --no-color --diff-filter=U` at the real halt must show fewer than three lines on each side of the region — "`diff.context=0` takes no context line out of plain `git diff`, so this test could only pass vacuously". The assertion then asks for exactly three on each side, and for a context line in each place, so a capture with more context fails it too. |
+| `a_halt_diff_names_its_file_with_the_default_prefixes_whatever_the_prefix_settings_say` (`tests/integration/diffs.rs`) | The same read-back, once for each of the four settings. | **Full, once for each setting.** Plain `git diff --no-color --diff-filter=U` at the real halt must print two file header lines that are not `--- a/shared.txt` and `+++ b/shared.txt` — "`{key}={value}` leaves plain `git diff` with git's default prefixes, so this test could only pass vacuously". Both sides read the header lines above the first hunk header, so a content line that reads like a header cannot stand in for one. The loop stops at the first setting that fails, so the record below narrows it to each setting in turn. |
+| `a_halt_diff_abbreviates_each_id_to_git_s_default_length_whatever_core_abbrev_says` (`tests/integration/diffs.rs`) | The same read-back of `core.abbrev=12`. | **Full.** Plain `git diff --no-color --diff-filter=U` at the real halt must print three ids of 12 digits on its `index` line — "`core.abbrev=12` does not lengthen the ids on the `index` line of plain `git diff`, so this test could only pass vacuously". The assertion asks for three ids of seven hex digits. Seven is what `auto` gives a repository with as few objects as this fixture, so the number is a fact about the fixture as well as about git. |
+| `a_halt_diff_names_a_signed_stopped_commit_on_one_line_whatever_log_show_signature_says` (`tests/integration/diffs.rs`) | The same read-back of `log.showSignature=true`. `ssh-keygen` must make the key and exit 0, and `commit --amend -S` must exit 0, so a machine that cannot sign fails the test with a message and does not skip it. The expected name must be one line that is not empty — "`--no-show-signature` gave no one-line name for the signed commit, so there is no name here to compare the halt diff against". | **Full.** Plain `git log -1 --format=%h %s left` in the fixture must write more than one line, and one line must name the principal of the allowed-signers file — "`log.showSignature=true` puts no signature line above the name of a signed commit in plain `git log`, so this test could only pass vacuously". The principal comes from the fixture, so the extra line is the check of this signature and no other line. The expected name comes from the runner with `--no-show-signature`, so both names take one `core.abbrev`. |
+| `a_halt_diff_runs_no_external_diff_program_whatever_diff_external_names` (`tests/integration/diffs.rs`) | The program goes into the git directory of the fixture as an executable file, and `diff.external` names it in the fixture's own configuration. The control removes its sentinel through `remove_file`, which panics when there is none to remove, so the closing assertion starts from no sentinel. | **Full for the setting. The hazard at a halt cannot be armed.** Plain git, through the fixture, runs an ordinary diff of two commits, and the program must leave its sentinel — "`diff.external` did not run its program for an ordinary diff of two commits, so the setting is not live and this test could only pass vacuously". That proves the setting is live and the script works. Git 2.55 runs no external diff program for a combined diff, so the capture leaves no sentinel with the flag or without it. The record below is that measurement. |
 
 ### The rule for the next test
 
@@ -228,7 +234,7 @@ No collateral: this is the only test the mutation reddens.
 ### `works_when_the_branches_are_checked_out_in_other_worktrees`
 
 Mutation: removed `--detach` from the `checkout` in the `replay()` helper in
-`tests/safety.rs`, so the replay checks the branch out as a branch. The fixture
+`tests/integration/safety.rs`, so the replay checks the branch out as a branch. The fixture
 has already checked `left` and `right` out in other worktrees, and git refuses:
 
 ```text
@@ -843,7 +849,7 @@ the runaway the bound exists to catch, and that an uncharged one spins for ever.
 Neither holds: the skip arm's own refusal stops that replay on the first such
 skip, long before any bound is reached, and
 `refuses_to_report_a_cost_when_an_empty_commit_cannot_be_skipped` in
-`tests/halts.rs` pins exactly that — it asserts the error does *not* say "gave
+`tests/integration/halts.rs` pins exactly that — it asserts the error does *not* say "gave
 up". The bound catches a resolution that makes no progress, and only that, which
 `a_replay_that_outruns_its_budget_still_gives_up` pins.
 
@@ -1059,7 +1065,7 @@ test result: FAILED. 52 passed; 1 failed
 
 No collateral. That is exactly one test across the three crates, and the number
 is the point of this record rather than a footnote. The pin used to be held from
-the other direction, by `tests/conflicts.rs` asserting the *answer* a conflicted
+the other direction, by `tests/integration/conflicts.rs` asserting the *answer* a conflicted
 non-ASCII path produces. It stopped being a test of this setting the day a `-z`
 reader became the way a path list comes back, because `-z` output is unquoted
 whatever `quotePath` says. So the pin spent a stretch with nothing able to
@@ -1210,7 +1216,7 @@ above now closes that route for the harness anyway. So the fixture builds the
 state a halt leaves behind — a merge commit, with `REBASE_HEAD` pointing at it
 — and asks the probe the question a halt asks it. What that cannot cover is the
 path from `replay_rebase_within` to the probe. That path is exercised by every
-other halt test in `tests/halts.rs`, none of which this refusal changes.
+other halt test in `tests/integration/halts.rs`, none of which this refusal changes.
 
 ### `a_path_that_ends_in_whitespace_comes_back_with_that_whitespace_intact`
 
@@ -1570,9 +1576,9 @@ visibility that keeps the two render-boundary tests in `src/report.rs` out of
 this map as well. The README carries the record for it, beside the account of
 the other three.
 
-### The two spawn sites `tests/isolation.rs` did not reach
+### The two spawn sites `tests/integration/isolation.rs` did not reach
 
-`tests/isolation.rs` runs one child test under a leaked git environment, and its
+`tests/integration/isolation.rs` runs one child test under a leaked git environment, and its
 doc comment used to call that test the cover of "all four spawn sites". The
 crate had six. `TestRepo::git_with_stdin` and `DetachedGitDirRepo::run` were the
 two it left out, and they were the two most recently added — the shape this
@@ -1652,7 +1658,7 @@ the victim's index, and the commit it made afterwards was built from the
 victim's staged file. In a run that is not being watched, the damage is the
 mirror image: the fixture's file staged in the developer's index, pointing at an
 object their repository does not hold. That is the incident `.husky/pre-commit`
-already carries a comment about. Nothing outside `tests/isolation.rs` notices
+already carries a comment about. Nothing outside `tests/integration/isolation.rs` notices
 either mutation.
 
 The count is gone from that doc comment, and the six sites are named in its
@@ -1665,7 +1671,7 @@ sites keeps the list where a reader can hold it against the file.
 ### `a_child_half_that_ran_another_test_is_not_taken_for_the_one_that_was_named`
 
 One child guard shipped three times at two strengths. `src/git.rs` required a
-sentinel the child prints from the end of its own body. `tests/isolation.rs` and
+sentinel the child prints from the end of its own body. `tests/integration/isolation.rs` and
 the fixture-identity test in `src/testing.rs` accepted any child whose stdout
 held the literal `1 passed`. The runner is now one function,
 `gitscratch::testing::run_child_half`, and the two weaker copies are gone.
@@ -1826,7 +1832,7 @@ No collateral: that is the only test the mutation reddens, in this crate and in
 
 **A commit cannot show this, which is why the test reads the command.** The
 sweep alone already keeps a leaked date out of a commit, so
-`tests/hook_environment.rs` — which sets both dates and reads the committer's
+`tests/integration/hook_environment.rs` — which sets both dates and reads the committer's
 date back — stays green under this mutation. Only both guards broken together
 redden it. That end-to-end assertion still earns its place: it is the statement
 that no leaked date reaches a commit, and the suite used to set
@@ -1902,7 +1908,7 @@ case has to exist either way.
 
 ### `sheds_every_inherited_git_variable_and_nothing_else`, and which suite pins the prefix
 
-`.husky/pre-commit` cited `tests/isolation.rs` for the rule that the scrub
+`.husky/pre-commit` cited `tests/integration/isolation.rs` for the rule that the scrub
 matches the `GIT_` prefix and never a list of names. It cited the wrong suite,
 and the difference was measured rather than read.
 
@@ -1921,7 +1927,7 @@ test result: FAILED. 0 passed; 1 failed
 ```
 
 Exactly one test in the three crates goes red, and it is in
-`tests/inherited-environment.rs`. Every test of `tests/isolation.rs` stays
+`tests/inherited-environment.rs`. Every test of `tests/integration/isolation.rs` stays
 green:
 
 ```text
@@ -1934,14 +1940,14 @@ test result: ok. 3 passed; 0 failed
 ```
 
 That answer is a fact about what each suite leaks rather than a surprise.
-`tests/isolation.rs` leaks `GIT_DIR`, `GIT_WORK_TREE`, `GIT_PREFIX` and
+`tests/integration/isolation.rs` leaks `GIT_DIR`, `GIT_WORK_TREE`, `GIT_PREFIX` and
 `GIT_INDEX_FILE`, and a name list removes every one of them. The
 `GIT_AUTHOR_NAME` it also sets goes on the control command *after* the scrub, so
 no scrub of any width takes that one either. So the hook now cites
 `tests/inherited-environment.rs` for the prefix: that file probes
 `GIT_CONFIG_PARAMETERS`, `GIT_CONFIG_COUNT` and a name git has never invented,
 and it keeps a `MUST_SURVIVE` list so the rule stays a prefix rather than a
-sweep of everything. `tests/isolation.rs` keeps the separate claim it does pin —
+sweep of everything. `tests/integration/isolation.rs` keeps the separate claim it does pin —
 the decoy repository comes back byte-identical.
 
 Pointing a reader at a test that cannot fail for the stated reason is the
@@ -2278,15 +2284,15 @@ as one that somebody watched fail.
 `Pty` is scaffolding, and it guards no real repository. The tests of `grind`
 and `grime` rest on it all the same, because each color test reads its answer
 off the master end. So each of its five guards was mutated against the final
-code, one at a time. The runs were the test binaries of `tests/pty.rs` and
-`tests/pty-descriptors.rs` under `timeout 60`, with
+code, one at a time. The runs were the test binaries of `tests/integration/pty.rs` and
+`tests/integration/pty_descriptors.rs` under `timeout 60`, with
 `cargo test -p grind --test controlling-terminal` beside them. Each file went
 back after its run, and `git diff` on it came back empty. `grind` stayed green
 under all five, because its tests give the child a pipe for standard output
 and reach no guard but the claim.
 
 The slave end as standard output, replaced with `Stdio::piped()`, turns all
-four tests of `tests/pty.rs` red. Each one reads an empty standard output:
+four tests of `tests/integration/pty.rs` red. Each one reads an empty standard output:
 
 ```text
 stdout: ""
@@ -2295,7 +2301,7 @@ stdout: ""
 test result: FAILED. 0 passed; 4 failed
 ```
 
-That mutation also found a hole. `tests/pty-descriptors.rs` stayed green under
+That mutation also found a hole. `tests/integration/pty_descriptors.rs` stayed green under
 it, because its listing reached no terminal and came back empty, and an empty
 answer equals the empty answer of a clean control. The listing now prints a
 fixed heading first, and under the same mutation the test goes red:
@@ -2330,7 +2336,7 @@ The reader thread, changed so that the reader is joined before
 `wait_with_output` reads standard error, does not turn the output test red. It
 hangs it. The child stops on a full standard error, and the helper waits for an
 end of the master end that does not come. The other three tests of
-`tests/pty.rs` pass first, and `timeout` then kills the binary:
+`tests/integration/pty.rs` pass first, and `timeout` then kills the binary:
 
 ```text
 test the_newlines_of_the_child_come_back_unchanged ... ok
@@ -2351,9 +2357,9 @@ helper.
 The record above describes the code as it stands, and it decays the moment the
 code moves. Every place below is load-bearing for the whole table:
 
-- **`Git::safety_config()`** — five of the nine guards `tests/safety.rs` pins
+- **`Git::safety_config()`** — five of the nine guards `tests/integration/safety.rs` pins
   are entries in that list, and the unit tests in `src/git.rs` pin six more of
-  its entries directly. `tests/diffs.rs` pins two more: `core.abbrev=auto`,
+  its entries directly. `tests/integration/diffs.rs` pins two more: `core.abbrev=auto`,
   through the `index` line of a halt diff, and `log.showSignature=false`,
   through the name of a signed stopped commit. Adding, reordering, or removing
   one changes what the suite covers.
@@ -2379,7 +2385,7 @@ code moves. Every place below is load-bearing for the whole table:
 - **The `GIT_` prefix in `rule_sheds`** — the rule the whole
   scrub is, and the only part of it a list cannot imitate.
   `src/childenv/tests/inherited-environment.rs` is the suite that pins it, and its probes are
-  a sample of the family rather than its definition; `tests/isolation.rs` leaks
+  a sample of the family rather than its definition; `tests/integration/isolation.rs` leaks
   only names a list removes too, so it says nothing about the width of the rule.
 - **`Git::new`'s refusal of an empty hooks path** — an empty `core.hooksPath`
   resolves a hook at the root of the file system, so the refusal is what leaves
@@ -2431,7 +2437,7 @@ code moves. Every place below is load-bearing for the whole table:
   that names the commit. Six of the seven pins have a test that goes red
   without them, and `--no-ext-diff` has a test that cannot.
 - **`Scratch::check_out_detached`** — the detached checkout every consumer now
-  makes. `tests/safety.rs` spells its own checkout out by hand rather than
+  makes. `tests/integration/safety.rs` spells its own checkout out by hand rather than
   calling this, on purpose: that detach is a guard under test, and a guard read
   through the code it guards proves nothing. So this method's `--detach` is
   covered by `grist`'s `tests/safety.rs` alone. The mutation was run: dropping
@@ -2440,7 +2446,7 @@ code moves. Every place below is load-bearing for the whole table:
 - **`moved_from_elsewhere`'s two status bytes and two letters** — the pairing
   that keeps a moved file from counting as two uncommitted files. It reads both
   status columns for both letters, all four spellings are reachable, and each
-  arm has a test in `tests/repo.rs`. A change that narrows either dimension
+  arm has a test in `tests/integration/repo.rs`. A change that narrows either dimension
   needs its own mutation and its own row: the wrong count reads as a plausible
   number in a note about work a replay cannot see.
 - **`Scratch`'s public surface** — the named operations are the whole of what a
@@ -2475,7 +2481,7 @@ code moves. Every place below is load-bearing for the whole table:
 - **The environment sweep at every fixture spawn** — `src/testing.rs` spawns git
   in five places and each one takes the sweep for itself, because the sweep is a
   call rather than a type. A sixth spawn is a sixth place.
-  `tests/isolation.rs` reaches all five in one child test, and its doc comment
+  `tests/integration/isolation.rs` reaches all five in one child test, and its doc comment
   names them rather than counting them: the count it used to carry said four
   while the crate had six. A spawn added there needs a line in that test and its
   own mutation, and the mutation is the only thing that proves the line reaches

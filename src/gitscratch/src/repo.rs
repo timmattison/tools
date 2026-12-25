@@ -91,7 +91,7 @@ impl Repo {
     /// is about the repository rather than about that directory: a revision
     /// resolves the same, the uncommitted count covers work sitting anywhere in
     /// the tree, and a conflicted path is named from the repository root.
-    /// `tests/repo.rs` and `grind`'s `tests/cli.rs` pin all three, since the
+    /// `tests/integration/repo.rs` and `grind`'s `tests/cli.rs` pin all three, since the
     /// validated path never leaves this type and nothing else about a
     /// subdirectory run is visible from outside.
     ///
@@ -390,7 +390,7 @@ impl Repo {
 ///
 /// The status is the first two bytes of the record - one for the index, one for
 /// the working tree - and both of them carry the letter. All four spellings are
-/// reachable, and `tests/repo.rs` holds one test for each pair, because an arm
+/// reachable, and `tests/integration/repo.rs` holds one test for each pair, because an arm
 /// nothing can fail is an arm nobody can trust:
 ///
 /// - `R` in the index column, which is what `git mv` stages.

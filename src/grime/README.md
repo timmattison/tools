@@ -123,7 +123,7 @@ started. A fast-forward leaves the other branch checked out there instead.
 `gitscratch` reads out of that worktree rather than a defect on hand.
 
 `a_fast_forwardable_merge_still_runs_a_real_three_way_merge` in
-[`src/gitscratch/tests/merges.rs`](../gitscratch/tests/merges.rs) pins it. The
+[`src/gitscratch/tests/integration/merges.rs`](../gitscratch/tests/integration/merges.rs) pins it. The
 test replays a merge git could take as a fast-forward and asserts that HEAD did
 not move and that `MERGE_HEAD` exists, because only a real merge records one. An
 assertion on the verdict is the one assertion that could not work here. It fails

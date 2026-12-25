@@ -1,6 +1,6 @@
 //! What a replay actually measures.
 //!
-//! `tests/safety.rs` pins the properties that make running against a real
+//! `tests/integration/safety.rs` pins the properties that make running against a real
 //! repository acceptable. These pin the answer itself: whether a replay
 //! conflicted at all, and where the hunks landed.
 

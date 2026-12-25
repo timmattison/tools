@@ -8,17 +8,27 @@
 //! child that outlives the run holds that read open. A pseudo-terminal is also
 //! a slot of a supply that every process of the machine shares.
 //!
-//! The test stands in a file of its own, so its target holds one test. A second
-//! test in the same process can open a pseudo-terminal in the few instructions
-//! between `openpty` and the call that sets the flag. A child that starts in
-//! that window takes a copy, and this test then fails for a reason that is not
-//! its own.
+//! The test runs in a process of its own. A second test in the same process can
+//! open a pseudo-terminal in the few instructions between `openpty` and the call
+//! that sets the flag. A child that starts in that window takes a copy, and this
+//! test then fails for a reason that is not its own. So the test starts this
+//! binary again, with a filter that takes this test and no other one.
 
 #![cfg(unix)]
 
 use std::process::{Command, Output};
 
 use gitscratch::testing::pty::Pty;
+use gitscratch::testing::{child_ran, run_child_half};
+
+/// Marks the child half of [`DESCRIPTOR_TEST`], which runs with no other test in
+/// its process.
+const CHILD_MARKER: &str = "GITSCRATCH_PTY_DESCRIPTORS_CHILD";
+
+/// The libtest filter for the one test of this file. The compiler does not check
+/// the text, so `run_child_half` requires the child to say that it ran.
+const DESCRIPTOR_TEST: &str =
+    "pty_descriptors::the_terminal_reaches_the_child_on_its_standard_streams_alone";
 
 /// The width of the terminal here. The test reads no width, and any width
 /// above zero serves.
@@ -56,6 +66,16 @@ fn listing() -> Command {
 /// leaks makes the two answers differ.
 #[test]
 fn the_terminal_reaches_the_child_on_its_standard_streams_alone() {
+    if std::env::var_os(CHILD_MARKER).is_none() {
+        let outcome = run_child_half(DESCRIPTOR_TEST, |child| {
+            child.env(CHILD_MARKER, "1");
+        });
+        if let Err(report) = outcome {
+            panic!("the child half found a copy of the terminal:\n{report}");
+        }
+        return;
+    }
+
     let control = listing().output().expect("the control child must start");
     assert!(
         control.status.success(),
@@ -63,8 +83,8 @@ fn the_terminal_reaches_the_child_on_its_standard_streams_alone() {
         String::from_utf8_lossy(&control.stderr)
     );
 
-    // One test runs each shape one after the other, so the target still holds
-    // one test, and no second pseudo-terminal opens beside a run.
+    // One test runs each shape one after the other, so no second
+    // pseudo-terminal opens beside a run.
     let runs: [(&str, Output); 2] = [
         (
             "standard output on the terminal",
@@ -90,4 +110,5 @@ fn the_terminal_reaches_the_child_on_its_standard_streams_alone() {
              number is a copy of an end of the terminal that reached the child"
         );
     }
+    child_ran();
 }

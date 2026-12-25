@@ -222,7 +222,7 @@ impl Scratch {
         // no complaint. The caller then measures a branch nobody asked about,
         // which is the cheap answer this crate exists never to give. With it,
         // both positionals are read in order and git refuses the revision by
-        // name. Pinned by `tests/repo.rs`.
+        // name. Pinned by `tests/integration/repo.rs`.
         scratch.repo_git().run(
             "worktree",
             &[
@@ -262,7 +262,7 @@ impl Scratch {
     /// targets in `tests/` compile against the public API - and they have to
     /// arm the controls the safety suite rests on and read the scratch worktree
     /// back afterwards. Both jobs need a git call this type does not name, and
-    /// deliberately never will: `tests/safety.rs` spells its detached checkout
+    /// deliberately never will: `tests/integration/safety.rs` spells its detached checkout
     /// out rather than calling [`Scratch::check_out_detached`], because that
     /// checkout is one of the guards under test and a guard read through the
     /// code it guards proves nothing.
@@ -737,7 +737,7 @@ impl Scratch {
                     // markers, and after it `git diff` shows nothing for this
                     // stop. Pinned by
                     // `each_halt_diff_holds_the_markers_of_its_own_region` in
-                    // `tests/diffs.rs`. A capture never fails the replay, so a
+                    // `tests/integration/diffs.rs`. A capture never fails the replay, so a
                     // stopped commit git will not name gets the phrase
                     // `classify_halt` uses for one.
                     if capture == Capture::Diffs {
@@ -868,7 +868,7 @@ impl Scratch {
         // the flag protects the next caller rather than a defect on hand.
         // Pinned by
         // `a_fast_forwardable_merge_still_runs_a_real_three_way_merge` in
-        // `tests/merges.rs`, which asserts the mechanism rather than the
+        // `tests/integration/merges.rs`, which asserts the mechanism rather than the
         // verdict, because the verdict cannot catch the flag going missing.
         //
         // `--end-of-options` ahead of `branch`, because `branch` arrives from a
@@ -883,7 +883,7 @@ impl Scratch {
         // the caller typed, so what the caller has to correct never reaches
         // it. With the separator git refuses the branch by name. Pinned by
         // `refuses_a_branch_that_starts_with_a_dash_by_name_rather_than_blaming_the_worktree`
-        // in `tests/merges.rs`. Every other caller-supplied revision in this
+        // in `tests/integration/merges.rs`. Every other caller-supplied revision in this
         // file carries the separator for the same reason.
         let outcome = git.try_run(
             "merge",
@@ -940,7 +940,7 @@ impl Scratch {
         // completed, because neither of those two merges has a halt, and a
         // halt diff is the text of a halt. Pinned by
         // `a_replay_that_does_not_halt_captures_no_halt_diff` in
-        // `tests/diffs.rs`. A merge has no stopped commit to name.
+        // `tests/integration/diffs.rs`. A merge has no stopped commit to name.
         if capture == Capture::Diffs {
             halt_diffs.push(HaltDiff::capture(&git, None));
         }
@@ -1400,7 +1400,7 @@ fn classify_halt(git: &Git) -> Result<Halt> {
 /// rules. Which of them consults a config key is a fact about this version of
 /// git, and this crate takes the rule. Pinned by
 /// `refuses_to_report_a_cost_when_a_clean_pick_of_a_submodule_pointer_could_not_be_committed`
-/// in `tests/halts.rs`.
+/// in `tests/integration/halts.rs`.
 ///
 /// **`--root` on the `diff-tree` invocation is the same kind of flag, for the
 /// commit that has no parent.** `diff-tree` compares a commit against its parent,
@@ -1413,7 +1413,7 @@ fn classify_halt(git: &Git) -> Result<Halt> {
 /// The refusal above is not the guard for this one - a root commit has no parent,
 /// so the count is zero and the refusal passes it through, correctly. Pinned by
 /// `refuses_to_report_a_cost_when_a_clean_pick_of_a_root_commit_could_not_be_committed`
-/// in `tests/halts.rs`.
+/// in `tests/integration/halts.rs`.
 fn stopped_commit_is_already_in_head(git: &Git, stopped: String) -> Result<Halt> {
     // Read before anything else, because a merge commit makes every answer
     // below meaningless. `diff-tree` prints no path at all for a merge unless it

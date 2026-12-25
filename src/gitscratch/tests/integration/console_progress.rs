@@ -104,7 +104,7 @@ fn child(scenario: &str, delay_ms: &str, quiet: bool) -> Command {
         std::env::current_exe().expect("path of the running test binary"),
     );
     command
-        .args(["progress_child", "--exact", "--nocapture"])
+        .args(["console_progress::progress_child", "--exact", "--nocapture"])
         .env(SCENARIO, scenario)
         .env(DELAY_MS, delay_ms)
         .env(QUIET, if quiet { "1" } else { "0" })

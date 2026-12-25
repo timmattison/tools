@@ -1,6 +1,6 @@
 //! What a replay captures when a caller asks for the halt diffs.
 //!
-//! `tests/conflicts.rs` and `tests/merges.rs` pin the counts a replay gives.
+//! `tests/integration/conflicts.rs` and `tests/integration/merges.rs` pin the counts a replay gives.
 //! These pin the halt diffs beside the counts: one for each halt, in halt
 //! order, each one the text `git diff` shows at that halt.
 //!

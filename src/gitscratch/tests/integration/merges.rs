@@ -1,6 +1,6 @@
 //! What a merge replay actually measures.
 //!
-//! `tests/conflicts.rs` pins the answer a rebase replay gives. These pin the
+//! `tests/integration/conflicts.rs` pins the answer a rebase replay gives. These pin the
 //! answer the other operation gives: whether a merge conflicts at all, where
 //! its hunks land, and the failure that is neither of those.
 
@@ -131,7 +131,7 @@ fn a_merge_of_a_branch_already_in_head_is_clean() {
 /// size of the job ahead, so the shape is asserted rather than the boolean: one
 /// stop, and a breakdown that names the contested file with the hunks it really
 /// contributed. An undercount is the quiet failure here, exactly as
-/// `tests/conflicts.rs` describes for a name git cannot print plainly - the
+/// `tests/integration/conflicts.rs` describes for a name git cannot print plainly - the
 /// count still looks like a plausible answer, so nothing but the count itself
 /// catches it.
 #[test]

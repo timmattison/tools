@@ -246,7 +246,7 @@ const OBSERVER_VARIABLE: &str = "GITSCRATCH_SHIM_OBSERVER";
 
 /// The filter that the parent halves hand to the child half.
 #[cfg(unix)]
-const STATE_DIRECTORY_CHILD: &str = "state_directory_child";
+const STATE_DIRECTORY_CHILD: &str = "replay_progress::state_directory_child";
 
 /// A clean rebase that must write a commit: `feature` holds one commit on its
 /// own file, and `main` moved on another file.

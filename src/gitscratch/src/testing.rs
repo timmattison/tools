@@ -278,7 +278,7 @@ impl TestRepo {
             // The same immunity `git_in` takes, in the same words and for the
             // same reason: a fixture that inherits a redirected `GIT_DIR` or
             // `GIT_INDEX_FILE` writes its objects into the developer's real
-            // repository instead of this one. `tests/isolation.rs` reaches this
+            // repository instead of this one. `tests/integration/isolation.rs` reaches this
             // spawn through `commit_file_named_by_bytes`.
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
@@ -1695,7 +1695,7 @@ impl DetachedGitDirRepo {
             // `--git-dir` and `--work-tree` on this command line outrank the
             // first two variables, and nothing on it outranks `GIT_INDEX_FILE`,
             // so the sweep is the whole of the guard against this fixture's own
-            // `git add` landing in the developer's index. `tests/isolation.rs`
+            // `git add` landing in the developer's index. `tests/integration/isolation.rs`
             // reaches this spawn.
             .output()
             .unwrap_or_else(|e| panic!("failed to spawn git {args:?}: {e}"));

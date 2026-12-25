@@ -110,7 +110,7 @@ impl Git {
     /// method: git's rule for two `-c` pairs naming one key is that the last
     /// pair wins, so a smuggled pair re-pins any setting [`Git::safety_config`]
     /// fixed — `rebase.updateRefs=false` included, which is the pin
-    /// `tests/safety.rs` proves stands between a replay and the developer's own
+    /// `tests/integration/safety.rs` proves stands between a replay and the developer's own
     /// branch refs. A smuggled `-C` is the same hole aimed at a different
     /// guarantee: it outranks the working directory set below, so a runner
     /// documented as pinned to one repository answers about any repository on
@@ -508,7 +508,7 @@ impl Git {
             "rerere.autoupdate=false",
             // Without this, rebasing a detached HEAD still rewrites every branch
             // ref pointing into the replayed range - including the branch being
-            // simulated. Proven by tests/safety.rs: with the setting enabled and
+            // simulated. Proven by tests/integration/safety.rs: with the setting enabled and
             // this override removed, a dry run destroys the developer's branch.
             "rebase.updateRefs=false",
             // The backend is pinned because `--update-refs` is a merge-backend
@@ -653,7 +653,7 @@ impl Git {
             // shape of a marker and not its label, so no count changes. Pinned
             // by
             // `a_halt_diff_abbreviates_each_id_to_git_s_default_length_whatever_core_abbrev_says`
-            // in `tests/diffs.rs`.
+            // in `tests/integration/diffs.rs`.
             "core.abbrev=auto",
             // `log.showSignature=true` makes `git log` check the signature of
             // a signed commit and write the result on stdout, above the line
@@ -665,7 +665,7 @@ impl Git {
             // `gpg.ssh.program` or `gpg.program` names, and a replay runs no
             // program from the configuration of the developer. Pinned by
             // `a_halt_diff_names_a_signed_stopped_commit_on_one_line_whatever_log_show_signature_says`
-            // in `tests/diffs.rs`.
+            // in `tests/integration/diffs.rs`.
             "log.showSignature=false",
         ]
         .iter()
@@ -781,7 +781,7 @@ mod tests {
 
     /// The setting the two tests below try to undo. It stands for every pin
     /// [`Git::safety_config`] makes, because git resolves them all by one rule,
-    /// and it is the pin that costs the most: `tests/safety.rs` proves that a
+    /// and it is the pin that costs the most: `tests/integration/safety.rs` proves that a
     /// replay rewrites the developer's own branch refs when this setting is on.
     const PINNED_SETTING: &str = "rebase.updateRefs";
 
@@ -965,7 +965,7 @@ mod tests {
     /// `core.fsmonitor=true` costs more than that: git starts a daemon that
     /// watches a temporary directory the replay is about to delete.
     ///
-    /// `tests/safety.rs` states the guarantee as "no replay fires anything", and
+    /// `tests/integration/safety.rs` states the guarantee as "no replay fires anything", and
     /// the hooks it plants cannot reach this route at all, so the pin is
     /// asserted here instead. A freshly created scratch worktree gains nothing
     /// from a monitor, so the pin costs the replay nothing.
@@ -1053,7 +1053,7 @@ mod tests {
     /// `core.quotePath=false` needs its own test now that it protects nothing a
     /// caller can otherwise observe.
     ///
-    /// It used to be pinned indirectly, by `tests/conflicts.rs` asserting the
+    /// It used to be pinned indirectly, by `tests/integration/conflicts.rs` asserting the
     /// answer a non-ASCII conflicted path produces. That stopped being a test of
     /// this setting the moment a `-z` reader became the way a path list comes
     /// back: `-z` output is unquoted whatever `quotePath` says, so removing
@@ -1490,7 +1490,7 @@ mod tests {
     /// how this test came to exist. It went into [`Git::safety_config`] as the
     /// guard between a path git printed and the pathspec that path becomes on
     /// the way back in, it was load-bearing enough at the time that removing it
-    /// made a `tests/halts.rs` case misclassify a commit as adding nothing to
+    /// made a `tests/integration/halts.rs` case misclassify a commit as adding nothing to
     /// the new base — the silent skip that throws work away — and it reached the
     /// table in neither the row list nor the prose beneath it. Nothing failed.
     /// The inventory just quietly became a subset. The empty-commit probe stopped
