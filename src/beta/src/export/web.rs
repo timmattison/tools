@@ -145,6 +145,20 @@ const HTML_TEMPLATE: &str = r#"<!DOCTYPE html>
             visibility: hidden;
             opacity: 0;
         }
+        .highlight {
+            position: absolute;
+            box-sizing: border-box;
+            visibility: hidden;
+            opacity: 0;
+        }
+        .highlight-box {
+            border-radius: 3px;
+        }
+        /* An arrow that points right. It turns around its tip. */
+        .highlight-arrow {
+            clip-path: polygon(0 35%, 60% 35%, 60% 0, 100% 50%, 60% 100%, 60% 65%, 0 65%);
+            transform-origin: 100% 50%;
+        }
         {%- endif %}
     </style>
 </head>
@@ -218,8 +232,76 @@ const HTML_TEMPLATE: &str = r#"<!DOCTYPE html>
             return Math.min(high, Math.max(low, value));
         }
 
-        // The annotations over and beside the terminal. An annotation above or
-        // below goes into a band, and an overlay annotation goes over the screen.
+        // The color over each row outside a row range.
+        const DIM_COLOR = 'rgba(0, 0, 0, 0.6)';
+        // The width of the border of a box, in pixels.
+        const BOX_BORDER = 2;
+        // The length of an arrow, in cell heights. An arrow is one cell height wide.
+        const ARROW_LENGTH = 3;
+        // For each direction of an arrow: the degrees that turn it from right to
+        // that direction, and the point of the cell that its tip touches, as
+        // parts of the width and the height of the cell.
+        const ARROWS = {
+            up: { turn: 270, x: 0.5, y: 1 },
+            down: { turn: 90, x: 0.5, y: 0 },
+            left: { turn: 180, x: 1, y: 0.5 },
+            right: { turn: 0, x: 0, y: 0.5 },
+        };
+
+        // The CSS of `highlight` on a screen of `rows` by `columns` cells of
+        // `cellWidth` by `cellHeight` pixels. A row or a column outside the screen
+        // becomes the last one.
+        function highlightStyle(highlight, { rows, columns, cellWidth, cellHeight }) {
+            const rowOf = (row) => clampNumber(row, 0, Math.max(0, rows - 1), 0);
+            const columnOf = (column) => clampNumber(column, 0, Math.max(0, columns - 1), 0);
+            const area = (left, top, width, height) => ({
+                left: `${left}px`,
+                top: `${top}px`,
+                width: `${width}px`,
+                height: `${height}px`,
+            });
+            if (highlight.kind === 'arrow') {
+                const { turn, x, y } = ARROWS[highlight.direction];
+                const tipX = (columnOf(highlight.column) + x) * cellWidth;
+                const tipY = (rowOf(highlight.row) + y) * cellHeight;
+                const length = ARROW_LENGTH * cellHeight;
+                return {
+                    ...area(tipX - length, tipY - cellHeight / 2, length, cellHeight),
+                    backgroundColor: highlight.color,
+                    transform: `rotate(${turn}deg)`,
+                };
+            }
+            const firstRow = rowOf(highlight.first_row);
+            const top = firstRow * cellHeight;
+            const bottom = (Math.max(firstRow, rowOf(highlight.last_row)) + 1) * cellHeight;
+            if (highlight.kind === 'rows') {
+                const stops = [
+                    `${DIM_COLOR} ${top}px`,
+                    `transparent ${top}px`,
+                    `transparent ${bottom}px`,
+                    `${DIM_COLOR} ${bottom}px`,
+                ];
+                return {
+                    ...area(0, 0, columns * cellWidth, rows * cellHeight),
+                    background: `linear-gradient(${stops.join(', ')})`,
+                };
+            }
+            const firstColumn = columnOf(highlight.first_column);
+            const left = firstColumn * cellWidth;
+            const right = (Math.max(firstColumn, columnOf(highlight.last_column)) + 1) * cellWidth;
+            return {
+                ...area(
+                    left - BOX_BORDER,
+                    top - BOX_BORDER,
+                    right - left + 2 * BOX_BORDER,
+                    bottom - top + 2 * BOX_BORDER,
+                ),
+                border: `${BOX_BORDER}px solid ${highlight.color}`,
+            };
+        }
+
+        // The annotations over and beside the terminal. A text above or below goes
+        // into a band. An overlay text and a highlight go over the screen.
         class AnnotationLayer {
             constructor(terminal, annotations, duration) {
                 this.terminal = terminal;
@@ -233,16 +315,21 @@ const HTML_TEMPLATE: &str = r#"<!DOCTYPE html>
                 for (const annotation of list) {
                     if (!(Number.isFinite(annotation.start) && annotation.start >= 0)) continue;
                     if (!(Number.isFinite(annotation.duration) && annotation.duration > 0)) continue;
-                    if (typeof annotation.text !== 'string') continue;
+                    const highlight = annotation.highlight;
+                    if (!highlight && typeof annotation.text !== 'string') continue;
                     const style = annotation.style || {};
                     const position = annotation.position || {};
                     const element = document.createElement('div');
-                    element.className = 'annotation';
-                    element.textContent = annotation.text;
-                    element.style.backgroundColor = style.background;
-                    element.style.color = style.foreground;
-                    element.style.fontSize = `${terminal.options.fontSize * clampNumber(style.font_scale, 0.25, 4, 1)}px`;
-                    element.style.borderRadius = `${clampNumber(style.corner_radius, 0, 2, 0)}em`;
+                    if (highlight) {
+                        element.className = `highlight highlight-${highlight.kind}`;
+                    } else {
+                        element.className = 'annotation';
+                        element.textContent = annotation.text;
+                        element.style.backgroundColor = style.background;
+                        element.style.color = style.foreground;
+                        element.style.fontSize = `${terminal.options.fontSize * clampNumber(style.font_scale, 0.25, 4, 1)}px`;
+                        element.style.borderRadius = `${clampNumber(style.corner_radius, 0, 2, 0)}em`;
+                    }
                     let isOverlay = false;
                     if (position.kind === 'above') {
                         if (!bandAbove) {
@@ -273,14 +360,21 @@ const HTML_TEMPLATE: &str = r#"<!DOCTYPE html>
                 this.layout();
             }
 
-            // Put each overlay annotation at its row and column of the screen.
+            // Put each overlay text at its row and column of the screen, and each
+            // highlight over its region.
             layout() {
                 const terminal = this.terminal;
                 const screen = terminal.element ? terminal.element.querySelector('.xterm-screen') : null;
                 const cellWidth = screen && terminal.cols > 0 ? screen.offsetWidth / terminal.cols : 0;
                 const cellHeight = screen && terminal.rows > 0 ? screen.offsetHeight / terminal.rows : 0;
+                const grid = { rows: terminal.rows, columns: terminal.cols, cellWidth, cellHeight };
                 for (const item of this.items) {
                     if (!item.isOverlay) continue;
+                    const highlight = item.annotation.highlight;
+                    if (highlight) {
+                        Object.assign(item.element.style, highlightStyle(highlight, grid));
+                        continue;
+                    }
                     const row = clampNumber(item.position.row, 0, Math.max(0, terminal.rows - 1), 0);
                     const column = clampNumber(item.position.column, 0, Math.max(0, terminal.cols - 1), 0);
                     item.element.style.left = `${column * cellWidth}px`;
