@@ -14,8 +14,8 @@ use termvideo::annotation as video_annotation;
 
 use super::*;
 use crate::annotation::{
-    Annotation, AnnotationContent, AnnotationPosition, AnnotationStyle, AnnotationTransition,
-    HexColor,
+    Annotation, AnnotationContent, AnnotationPosition, AnnotationShape, AnnotationStyle,
+    AnnotationText, AnnotationTransition, HexColor,
 };
 use crate::commands::tests::block_on;
 use crate::commands::Machine;
@@ -240,9 +240,11 @@ fn a_video_has_each_part_of_the_recording_and_each_setting() {
         start,
         duration: 0.5,
         content: AnnotationContent {
-            text: text.to_owned(),
-            position,
-            style: style(scale),
+            shape: AnnotationShape::Text(AnnotationText {
+                text: text.to_owned(),
+                position,
+                style: style(scale),
+            }),
             transition,
         },
     };

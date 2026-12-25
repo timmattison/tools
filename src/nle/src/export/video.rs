@@ -14,7 +14,7 @@ use termstate::TerminalTheme;
 use termvideo::{annotation as video_annotation, Frame, Progress};
 
 use super::{ExportProgress, Resolution, Theme};
-use crate::annotation::{Annotation, AnnotationPosition, AnnotationTransition};
+use crate::annotation::{Annotation, AnnotationPosition, AnnotationShape, AnnotationTransition};
 use crate::commands::{program_path, resolve_output_path, run_blocking, Machine, VIDEO_ENDINGS};
 use crate::error::NleError;
 use crate::output_file::OutputFile;
@@ -125,7 +125,11 @@ fn write(
             label: chapter.label.clone(),
         })
         .collect();
-    let annotations: Vec<_> = recording.annotations.iter().map(video_note).collect();
+    let annotations: Vec<_> = recording
+        .annotations
+        .iter()
+        .filter_map(video_note)
+        .collect();
     let source = termvideo::Source {
         columns: recording.width,
         rows: recording.height,
@@ -208,14 +212,17 @@ fn video_event(event: &Event) -> termvideo::Event {
     }
 }
 
-/// `annotation` in the form of the video export.
-fn video_note(annotation: &Annotation) -> video_annotation::Annotation {
-    let content = &annotation.content;
-    video_annotation::Annotation {
+/// `annotation` in the form of the video export, or `None` for a highlight,
+/// which a video does not draw.
+fn video_note(annotation: &Annotation) -> Option<video_annotation::Annotation> {
+    let AnnotationShape::Text(text) = &annotation.content.shape else {
+        return None;
+    };
+    Some(video_annotation::Annotation {
         start: annotation.start,
         duration: annotation.duration,
-        text: content.text.clone(),
-        position: match content.position {
+        text: text.text.clone(),
+        position: match text.position {
             AnnotationPosition::Above => video_annotation::AnnotationPosition::Above,
             AnnotationPosition::Below => video_annotation::AnnotationPosition::Below,
             AnnotationPosition::Overlay { row, column } => {
@@ -223,18 +230,18 @@ fn video_note(annotation: &Annotation) -> video_annotation::Annotation {
             }
         },
         style: video_annotation::AnnotationStyle {
-            background: content.style.background.to_css(),
-            foreground: content.style.foreground.to_css(),
-            font_scale: content.style.font_scale,
-            corner_radius: content.style.corner_radius,
+            background: text.style.background.to_css(),
+            foreground: text.style.foreground.to_css(),
+            font_scale: text.style.font_scale,
+            corner_radius: text.style.corner_radius,
         },
-        transition: match content.transition {
+        transition: match annotation.content.transition {
             AnnotationTransition::Instant => video_annotation::AnnotationTransition::Instant,
             AnnotationTransition::Fade { seconds } => {
                 video_annotation::AnnotationTransition::Fade { seconds }
             }
         },
-    }
+    })
 }
 
 #[cfg(test)]

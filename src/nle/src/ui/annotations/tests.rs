@@ -117,7 +117,7 @@ fn read_ignores_the_row_of_a_band_and_the_fade_of_an_instant_annotation() {
     form.transition = TransitionChoice::Instant;
     form.fade = "soon".into();
     let (_, _, content) = form.read().expect("good fields");
-    assert_eq!(content.position, AnnotationPosition::Below);
+    assert_eq!(content.text().position, AnnotationPosition::Below);
     assert_eq!(content.transition, AnnotationTransition::Instant);
 }
 
@@ -151,7 +151,7 @@ fn a_preset_sets_its_look_and_keeps_the_start_the_duration_and_the_text() {
 #[test]
 fn a_marker_goes_into_the_form_and_comes_back_out() {
     let mut content = AnnotationPreset::SubtitleBar.content("Line\nTwo".into());
-    content.style.background = HexColor::from_rgb(1, 2, 3);
+    content.text_mut().style.background = HexColor::from_rgb(1, 2, 3);
     content.transition = AnnotationTransition::Instant;
     let marker = AnnotationMarker {
         id: AnnotationId(2),
@@ -179,7 +179,7 @@ fn a_form_whose_target_the_project_does_not_hold_exactly_is_the_default_form() {
     assert_eq!(form.for_annotations(std::slice::from_ref(&marker)), form);
     assert_eq!(form.for_annotations(&[]), Form::default());
     let mut changed = marker;
-    changed.content.text = "B".into();
+    changed.content.text_mut().text = "B".into();
     assert_eq!(form.for_annotations(&[changed]), Form::default());
     // A form with no target stays as it is.
     assert_eq!(filled().for_annotations(&[]), filled());
@@ -436,7 +436,7 @@ impl Panel {
         self.annotations
             .borrow()
             .iter()
-            .map(|marker| (marker.id, marker.content.text.clone()))
+            .map(|marker| (marker.id, marker.content.text().text.clone()))
             .collect()
     }
 }
@@ -709,5 +709,5 @@ fn an_undo_of_a_drag_does_not_give_back_a_time_that_a_person_typed_before_the_dr
     let saved = panel.annotations.borrow()[0].clone();
     assert_eq!(saved.start.get(), 10.0);
     assert_eq!(saved.duration.get(), 5.0);
-    assert_eq!(saved.content.text, "Typed");
+    assert_eq!(saved.content.text().text, "Typed");
 }

@@ -242,7 +242,7 @@ fn a_drop_keeps_a_change_of_the_content_during_the_drag() {
     let drag = to_time(press_bar(&project, 12.0), &project, 19.0);
     let mut changed = project;
     let marker = changed.annotations.first_mut().expect("an annotation");
-    marker.content.text = "New text".to_owned();
+    marker.content.text_mut().text = "New text".to_owned();
     // `dropped` compares the content with the content of the project now.
     let (start, _) = dropped(drag, &changed);
     assert_close(start, 17.0);

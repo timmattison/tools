@@ -742,7 +742,7 @@ fn validate_refuses_a_duplicate_id_a_zero_duration_and_a_bad_content() {
     );
 
     let mut bad = annotation(5, 1.0, 1.0, "a");
-    bad.content.style.font_scale = 9.0;
+    bad.content.text_mut().style.font_scale = 9.0;
     project.annotations = vec![bad];
     assert_eq!(
         invalid_message(&project),

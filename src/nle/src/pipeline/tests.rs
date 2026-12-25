@@ -3408,7 +3408,7 @@ fn annotation_spans(recording: &Recording) -> Vec<(String, f64, f64)> {
     recording
         .annotations
         .iter()
-        .map(|a| (a.content.text.clone(), a.start, a.duration))
+        .map(|a| (a.content.text().text.clone(), a.start, a.duration))
         .collect()
 }
 
@@ -3476,7 +3476,7 @@ fn an_annotation_inside_a_cut_is_dropped() {
     let texts: Vec<&str> = rendered
         .annotations
         .iter()
-        .map(|a| a.content.text.as_str())
+        .map(|a| a.content.text().text.as_str())
         .collect();
     assert_eq!(texts, ["stays"]);
 }
@@ -3497,7 +3497,7 @@ fn two_annotations_with_one_start_keep_their_id_order() {
     let texts: Vec<&str> = rendered
         .annotations
         .iter()
-        .map(|a| a.content.text.as_str())
+        .map(|a| a.content.text().text.as_str())
         .collect();
     assert_eq!(texts, ["first", "two", "five"]);
 }

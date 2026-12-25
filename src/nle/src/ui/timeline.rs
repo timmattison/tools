@@ -1353,7 +1353,7 @@ impl AnnotationRow {
             .has_handle(held, frame)
             .then(|| x + width - frame.x_of(ends.right_edge(span)))
             .filter(|right| *right > -HANDLE_WIDTH);
-        let label = label_of(&marker.content.text);
+        let label = label_of(&marker.content.shape);
         Some(Self {
             id: marker.id,
             class,

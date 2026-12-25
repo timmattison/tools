@@ -6,14 +6,16 @@ use super::*;
 
 fn callout() -> AnnotationContent {
     AnnotationContent {
-        text: "Watch the error on line 3".to_string(),
-        position: AnnotationPosition::Overlay { row: 2, column: 10 },
-        style: AnnotationStyle {
-            background: HexColor::from_rgb(0xff, 0xd7, 0x5f),
-            foreground: HexColor::from_rgb(0x1e, 0x1e, 0x1e),
-            font_scale: 1.0,
-            corner_radius: 0.5,
-        },
+        shape: AnnotationShape::Text(AnnotationText {
+            text: "Watch the error on line 3".to_string(),
+            position: AnnotationPosition::Overlay { row: 2, column: 10 },
+            style: AnnotationStyle {
+                background: HexColor::from_rgb(0xff, 0xd7, 0x5f),
+                foreground: HexColor::from_rgb(0x1e, 0x1e, 0x1e),
+                font_scale: 1.0,
+                corner_radius: 0.5,
+            },
+        }),
         transition: AnnotationTransition::Fade { seconds: 0.25 },
     }
 }
@@ -97,30 +99,36 @@ fn with(change: impl FnOnce(&mut AnnotationContent)) -> AnnotationContent {
 #[test]
 fn check_refuses_each_broken_rule_with_its_message() {
     let cases: Vec<(AnnotationContent, &str)> = vec![
-        (with(|c| c.text = String::new()), "the text is empty"),
-        (with(|c| c.text = " \t\n".to_string()), "the text is empty"),
         (
-            with(|c| c.style.font_scale = 0.2),
+            with(|c| c.text_mut().text = String::new()),
+            "the text is empty",
+        ),
+        (
+            with(|c| c.text_mut().text = " \t\n".to_string()),
+            "the text is empty",
+        ),
+        (
+            with(|c| c.text_mut().style.font_scale = 0.2),
             "the font scale 0.2 is not from 0.25 to 4",
         ),
         (
-            with(|c| c.style.font_scale = 4.5),
+            with(|c| c.text_mut().style.font_scale = 4.5),
             "the font scale 4.5 is not from 0.25 to 4",
         ),
         (
-            with(|c| c.style.font_scale = f64::NAN),
+            with(|c| c.text_mut().style.font_scale = f64::NAN),
             "the font scale NaN is not from 0.25 to 4",
         ),
         (
-            with(|c| c.style.corner_radius = -0.1),
+            with(|c| c.text_mut().style.corner_radius = -0.1),
             "the corner radius -0.1 is not from 0 to 2",
         ),
         (
-            with(|c| c.style.corner_radius = 2.5),
+            with(|c| c.text_mut().style.corner_radius = 2.5),
             "the corner radius 2.5 is not from 0 to 2",
         ),
         (
-            with(|c| c.style.corner_radius = f64::NAN),
+            with(|c| c.text_mut().style.corner_radius = f64::NAN),
             "the corner radius NaN is not from 0 to 2",
         ),
         (
@@ -152,14 +160,16 @@ fn the_presets_give_their_values() {
     assert_eq!(
         callout_box,
         AnnotationContent {
-            text: "a".to_string(),
-            position: AnnotationPosition::Overlay { row: 1, column: 2 },
-            style: AnnotationStyle {
-                background: HexColor::from_rgb(0xff, 0xd7, 0x5f),
-                foreground: HexColor::from_rgb(0x1e, 0x1e, 0x1e),
-                font_scale: 1.0,
-                corner_radius: 0.5,
-            },
+            shape: AnnotationShape::Text(AnnotationText {
+                text: "a".to_string(),
+                position: AnnotationPosition::Overlay { row: 1, column: 2 },
+                style: AnnotationStyle {
+                    background: HexColor::from_rgb(0xff, 0xd7, 0x5f),
+                    foreground: HexColor::from_rgb(0x1e, 0x1e, 0x1e),
+                    font_scale: 1.0,
+                    corner_radius: 0.5,
+                }
+            }),
             transition: AnnotationTransition::Fade { seconds: 0.25 },
         }
     );
@@ -169,14 +179,16 @@ fn the_presets_give_their_values() {
     assert_eq!(
         bar,
         AnnotationContent {
-            text: "b".to_string(),
-            position: AnnotationPosition::Below,
-            style: AnnotationStyle {
-                background: HexColor::from_rgb(0, 0, 0),
-                foreground: HexColor::from_rgb(0xff, 0xff, 0xff),
-                font_scale: 1.25,
-                corner_radius: 0.0,
-            },
+            shape: AnnotationShape::Text(AnnotationText {
+                text: "b".to_string(),
+                position: AnnotationPosition::Below,
+                style: AnnotationStyle {
+                    background: HexColor::from_rgb(0, 0, 0),
+                    foreground: HexColor::from_rgb(0xff, 0xff, 0xff),
+                    font_scale: 1.25,
+                    corner_radius: 0.0,
+                }
+            }),
             transition: AnnotationTransition::Fade { seconds: 0.25 },
         }
     );

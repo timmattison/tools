@@ -15,8 +15,8 @@ use super::chapters::{edit_document, report};
 use super::history::keep_keys_in_field;
 use super::Document;
 use crate::annotation::{
-    AnnotationContent, AnnotationMarker, AnnotationPosition, AnnotationPreset, AnnotationStyle,
-    AnnotationTransition, HexColor,
+    AnnotationContent, AnnotationMarker, AnnotationPosition, AnnotationPreset, AnnotationShape,
+    AnnotationStyle, AnnotationText, AnnotationTransition, HexColor,
 };
 use crate::editor::Edit;
 use crate::format::{format_clock, parse_clock};
@@ -175,19 +175,24 @@ impl Form {
     /// has no row and no column, and an instant annotation has no fade, so
     /// those fields keep their text.
     fn fill_look(&mut self, content: &AnnotationContent) {
-        match content.position {
-            AnnotationPosition::Above => self.position = PositionChoice::Above,
-            AnnotationPosition::Below => self.position = PositionChoice::Below,
-            AnnotationPosition::Overlay { row, column } => {
-                self.position = PositionChoice::Overlay;
-                self.row = format!("{row}");
-                self.column = format!("{column}");
+        if let AnnotationShape::Text(AnnotationText {
+            position, style, ..
+        }) = &content.shape
+        {
+            match *position {
+                AnnotationPosition::Above => self.position = PositionChoice::Above,
+                AnnotationPosition::Below => self.position = PositionChoice::Below,
+                AnnotationPosition::Overlay { row, column } => {
+                    self.position = PositionChoice::Overlay;
+                    self.row = format!("{row}");
+                    self.column = format!("{column}");
+                }
             }
+            self.background = style.background.to_css();
+            self.foreground = style.foreground.to_css();
+            self.font_scale = format!("{}", style.font_scale);
+            self.corner_radius = format!("{}", style.corner_radius);
         }
-        self.background = content.style.background.to_css();
-        self.foreground = content.style.foreground.to_css();
-        self.font_scale = format!("{}", content.style.font_scale);
-        self.corner_radius = format!("{}", content.style.corner_radius);
         match content.transition {
             AnnotationTransition::Instant => self.transition = TransitionChoice::Instant,
             AnnotationTransition::Fade { seconds } => {
@@ -213,10 +218,10 @@ impl Form {
 
     /// The form of `marker`, with `marker` as its target.
     fn from_marker(marker: &AnnotationMarker) -> Self {
-        let mut form = Self {
-            text: marker.content.text.clone(),
-            ..Self::default()
-        };
+        let mut form = Self::default();
+        if let AnnotationShape::Text(text) = &marker.content.shape {
+            form.text.clone_from(&text.text);
+        }
         form.take_times(marker);
         form.fill_look(&marker.content);
         form
@@ -253,7 +258,7 @@ impl Form {
                 seconds: number("fade time", &self.fade)?,
             },
         };
-        let content = AnnotationContent {
+        let shape = AnnotationShape::Text(AnnotationText {
             text: self.text.trim().to_owned(),
             position,
             style: AnnotationStyle {
@@ -262,8 +267,8 @@ impl Form {
                 font_scale,
                 corner_radius,
             },
-            transition,
-        };
+        });
+        let content = AnnotationContent { shape, transition };
         content.check()?;
         Ok((start, duration, content))
     }
@@ -334,19 +339,28 @@ fn rows_of(document: Option<&Document>) -> Vec<Row> {
         .collect()
 }
 
-/// The label of an annotation with `text`, for the list and for the bar on the
-/// timeline: its first line that is not blank, with no white space around it.
-/// A text that passes `AnnotationContent::check` always has such a line.
-pub(super) fn label_of(text: &str) -> &str {
-    text.lines()
-        .map(str::trim)
-        .find(|line| !line.is_empty())
-        .unwrap_or_default()
+/// The label of an annotation that shows `shape`, for the list and for the bar
+/// on the timeline: the first line of its text that is not blank, with no white
+/// space around it. A text that passes `AnnotationContent::check` always has
+/// such a line.
+pub(super) fn label_of(shape: &AnnotationShape) -> &str {
+    match shape {
+        AnnotationShape::Text(text) => text
+            .text
+            .lines()
+            .map(str::trim)
+            .find(|line| !line.is_empty())
+            .unwrap_or_default(),
+        AnnotationShape::Highlight { .. } => "",
+    }
 }
 
-/// The place of an annotation, as the list says it.
-fn place_text(position: &AnnotationPosition) -> String {
-    match position {
+/// The place of an annotation that shows `shape`, as the list says it.
+fn place_text(shape: &AnnotationShape) -> String {
+    let AnnotationShape::Text(text) = shape else {
+        return String::new();
+    };
+    match text.position {
         AnnotationPosition::Above => PLACE_ABOVE.to_owned(),
         AnnotationPosition::Below => PLACE_BELOW.to_owned(),
         AnnotationPosition::Overlay { row, column } => format!("row {row}, column {column}"),
@@ -602,8 +616,8 @@ pub(super) fn AnnotationsPanel(
                     span { class: "annotation-time",
                         {format_clock(row.marker.start.get(), true)}
                     }
-                    span { class: "annotation-text", {label_of(&row.marker.content.text)} }
-                    span { class: "annotation-place", {place_text(&row.marker.content.position)} }
+                    span { class: "annotation-text", {label_of(&row.marker.content.shape)} }
+                    span { class: "annotation-place", {place_text(&row.marker.content.shape)} }
                     if row.late {
                         span { class: "annotation-late", {AFTER_THE_END} }
                     }
