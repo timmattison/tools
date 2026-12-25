@@ -90,7 +90,6 @@ pub const ALLOWED_SPLIT_TESTS: &[AllowedPackage] = &[
     AllowedPackage::issue_971("grind"),
     AllowedPackage::issue_971("grist"),
     AllowedPackage::issue_971("httpfile"),
-    AllowedPackage::issue_971("install-bin"),
     AllowedPackage::issue_971("msgs"),
     AllowedPackage::issue_971("nle"),
     AllowedPackage::issue_971("nodenuke"),
