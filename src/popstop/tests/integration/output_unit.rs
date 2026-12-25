@@ -3,7 +3,7 @@
 //! These tests open the default output device and play silence or the
 //! inaudible keepalive signal. They do not skip when the machine has no
 //! output device. They fail with a message that says so. Each test first
-//! takes the turn at the device (see `shared/device-turn.rs`), thus one test
+//! takes the turn at the device (see `shared/device_turn.rs`), thus one test
 //! at a time opens it.
 
 // Core Audio exists on macOS only.

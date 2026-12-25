@@ -91,7 +91,7 @@ impl Repo {
     /// is about the repository rather than about that directory: a revision
     /// resolves the same, the uncommitted count covers work sitting anywhere in
     /// the tree, and a conflicted path is named from the repository root.
-    /// `tests/integration/repo.rs` and `grind`'s `tests/cli.rs` pin all three, since the
+    /// `tests/integration/repo.rs` and `grind`'s `tests/integration/cli.rs` pin all three, since the
     /// validated path never leaves this type and nothing else about a
     /// subdirectory run is visible from outside.
     ///

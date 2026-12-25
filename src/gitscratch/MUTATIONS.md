@@ -27,7 +27,7 @@ the run. Until issue #967, each file of the tests was a test binary of its own i
 `tests/`, thus an old record says `tests/pty.rs` and `--test diffs`. That file is
 now `tests/integration/pty.rs`, and the command for one module is
 `cargo test -p gitscratch --test integration diffs::`. Issue #971 moved the tests of
-`grind` in the same way.
+`grind` and `grist` in the same way.
 
 ## The map
 
@@ -35,7 +35,7 @@ now `tests/integration/pty.rs`, and the command for one module is
 | --- | --- | --- | --- |
 | `never_moves_real_branch_refs_even_when_rebase_update_refs_is_enabled` | `rebase.updateRefs=false` | `src/git.rs`, `Git::safety_config()` — drop the `"rebase.updateRefs=false"` entry | remove |
 | `works_when_the_branches_are_checked_out_in_other_worktrees` | The detached checkout of the branch under replay | `tests/integration/safety.rs`, the `replay()` helper — drop `--detach` from `checkout -q --detach <branch>` | remove |
-| `a_full_simulation_never_moves_real_branch_refs` (`grist`, `tests/safety.rs`) | The detached checkout inside `Scratch::check_out_detached`, which is the one every consumer uses | `src/scratch.rs`, `Scratch::check_out_detached` — drop `--detach` | remove |
+| `a_full_simulation_never_moves_real_branch_refs` (`grist`, `tests/integration/safety.rs`) | The detached checkout inside `Scratch::check_out_detached`, which is the one every consumer uses | `src/scratch.rs`, `Scratch::check_out_detached` — drop `--detach` | remove |
 | `never_disturbs_other_worktrees_whose_directories_are_temporarily_missing` | The **absence** of `git worktree prune` in teardown | `src/scratch.rs`, `impl Drop for Scratch` — add a `worktree prune` after the `worktree remove --force` | **add** |
 | `never_records_a_rerere_preimage_even_when_rerere_is_enabled` | `rerere.enabled=false`, `rerere.autoupdate=false` | `src/git.rs`, `Git::safety_config()` — drop both entries | remove |
 | `never_fires_a_hook_from_the_developer_s_repository` | `core.hooksPath` → the scratch's empty hooks directory | `src/git.rs`, `Git::safety_config()` — drop the chained `core.hooksPath=` argument | remove |
@@ -2441,7 +2441,7 @@ code moves. Every place below is load-bearing for the whole table:
   makes. `tests/integration/safety.rs` spells its own checkout out by hand rather than
   calling this, on purpose: that detach is a guard under test, and a guard read
   through the code it guards proves nothing. So this method's `--detach` is
-  covered by `grist`'s `tests/safety.rs` alone. The mutation was run: dropping
+  covered by `grist`'s `tests/integration/safety.rs` alone. The mutation was run: dropping
   `--detach` here reddens `a_full_simulation_never_moves_real_branch_refs` and
   two more `grist` tests, and nothing in `gitscratch`.
 - **`moved_from_elsewhere`'s two status bytes and two letters** — the pairing

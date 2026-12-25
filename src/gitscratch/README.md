@@ -1332,7 +1332,7 @@ snapshot rather than a second interrogation through git, because once a phantom
 index entry points at an object the victim does not have, git's own answers about
 it stop being trustworthy. Both shapes are covered — the severe one, where the
 fixture directory never gets a `.git` at all, and the `GIT_INDEX_FILE`-only one a
-`pre-commit` hook produces on its own. `grind`'s `tests/cli.rs` pins the same
+`pre-commit` hook produces on its own. `grind`'s `tests/integration/cli.rs` pins the same
 thing end to end through the binary.
 
 One child test carries every spawn a fixture makes, along with the crate's own
@@ -1485,7 +1485,7 @@ is private, so nothing outside the crate can inspect it and only behaviour can
 be asserted. `nested_conflict_repo()` is opened two levels down and has to
 resolve a revision to the same commit the root-opened `Repo` does, count a file
 edited at the repository *root* as uncommitted, and still hand back a worktree
-standing on the fixture's own `main`. `grind`'s `tests/cli.rs` closes the same
+standing on the fixture's own `main`. `grind`'s `tests/integration/cli.rs` closes the same
 loop through the binary, where the quiet failure lives: a run started in
 `sub/nested` has to name the two conflicted files `shared.txt` and
 `sub/nested/shared.txt` — the prefix kept, and neither file dropped for sitting
