@@ -7,10 +7,9 @@
 //! binary with no test. The guard has three rules, and [`audit`] reads each
 //! workspace member for them:
 //!
-//! 1. **A package has at most one target of kind `test`.** The files of its
-//!    tests are modules of `tests/integration/main.rs`. An entry of
-//!    [`ALLOWED_SPLIT_TESTS`] excuses a package, and an entry whose package has
-//!    no second target is stale.
+//! 1. **A package has at most one target of kind `test`.** The rule does not
+//!    read the path of that target. An entry of [`ALLOWED_SPLIT_TESTS`] excuses
+//!    a package, and an entry whose package has no second target is stale.
 //! 2. **Each Rust file beside the `main.rs` of a test target is in its module
 //!    tree.** Cargo gives no warning for a file with no `mod` line, and the
 //!    tests of that file never run. A directory `tests/integration` with no

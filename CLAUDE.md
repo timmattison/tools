@@ -1449,9 +1449,9 @@ cargo build --config 'profile.dev.package.<name>.debug="full"'
 
 ## Test Targets
 
-A package **must** have at most one integration test target:
-`tests/integration/main.rs`, with one `mod` line for each test file. A
-`[[bin]]` whose module tree holds no test **must** set `test = false`.
+A package **must** have at most one integration test target, and each of its
+test files **must** be in the module tree of that target. A `[[bin]]` whose
+module tree holds no test **must** set `test = false`.
 
 ### Why
 
@@ -1468,8 +1468,16 @@ the executables above 5 MB from 2.95 GB to 1.08 GB.
 
 ### Usage
 
-- **Put a new test file in `src/<crate>/tests/integration/`**, and add its `mod`
-  line to `main.rs`. Use snake_case for its name, because a `mod` line needs it.
+- **Before you add a test file, look for the test target of the package** in
+  `src/<crate>/tests/`. The place of the new file depends on that target:
+  - **No target, or `tests/integration/main.rs`:** put the file in
+    `tests/integration/`, and add its `mod` line to `main.rs`.
+  - **A `main.rs` in a different directory**, for example `tests/cli/main.rs` of
+    `beta`: put the file beside that `main.rs`, and add its `mod` line there.
+  - **One file**, for example `tests/cli.rs` of `cctop`: in the same change, move
+    that file into `tests/integration/` too. Then give each of the two files a
+    `mod` line in a new `main.rs`.
+- **Use snake_case for the name of a test file**, because a `mod` line needs it.
 - **Never omit the `mod` line.** Cargo gives no warning for a file with no `mod`
   line, and the tests of that file never run.
 - **Share helpers in a module**, for example `mod support;`, and use them as
@@ -1478,7 +1486,9 @@ the executables above 5 MB from 2.95 GB to 1.08 GB.
 - **Put a crate-root lint attribute in `main.rs`**, one time for all of the test
   files.
 - **To run the tests of one file**, give its module as the filter:
-  `cargo test -p <crate> --test integration <module>::`.
+  `cargo test -p <crate> --test integration <module>::`. If the target has a
+  different name, give that name to `--test`, for example `cli` for
+  `tests/cli/main.rs`.
 - **When you add the first test to a binary, remove `test = false`.** That
   setting turns off each test of the binary with no warning.
 
