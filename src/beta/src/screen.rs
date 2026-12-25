@@ -113,10 +113,10 @@ mod tests {
     use std::time::Duration;
 
     /// The longest time of a wait. It bounds a hang, and no test measures it.
-    const PATIENCE: Duration = Duration::from_secs(60);
+    const PATIENCE: Duration = testwait::EVENT_BOUND;
 
-    /// The time in which a `show` that does not wait would return.
-    const GLANCE: Duration = Duration::from_millis(100);
+    /// The time in which a `show` that waits must not return.
+    const QUIET_WHILE_FULL: Duration = Duration::from_millis(100);
 
     const PAUSE: Duration = Duration::from_millis(1);
 
@@ -196,7 +196,7 @@ mod tests {
     fn a_full_queue_waits_until_the_terminal_takes_a_part() {
         let fixture = Fixture::new();
         let (parts, returned) = fixture.show_one_part_too_many();
-        assert!(returned.recv_timeout(GLANCE).is_err());
+        assert!(returned.recv_timeout(QUIET_WHILE_FULL).is_err());
         fixture.gate.send(()).expect("the terminal takes a part");
         returned.recv_timeout(PATIENCE).expect("the part has room");
         assert_eq!(fixture.finish(), parts);
@@ -206,7 +206,7 @@ mod tests {
     fn a_stop_of_the_wait_loses_no_part() {
         let fixture = Fixture::new();
         let (parts, returned) = fixture.show_one_part_too_many();
-        assert!(returned.recv_timeout(GLANCE).is_err());
+        assert!(returned.recv_timeout(QUIET_WHILE_FULL).is_err());
         fixture.screen.stop_waiting();
         returned
             .recv_timeout(PATIENCE)

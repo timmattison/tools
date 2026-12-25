@@ -347,7 +347,7 @@ mod tests {
     #[test]
     fn the_watcher_reports_a_file_that_a_rename_creates() {
         use std::sync::mpsc;
-        use std::time::{Duration, Instant};
+        use std::time::Instant;
 
         let dir = tempfile::tempdir().unwrap();
         let (sender, receiver) = mpsc::channel();
@@ -359,11 +359,11 @@ mod tests {
         std::fs::write(&tmp, state_json(4242, "idle", 1, 2)).unwrap();
         std::fs::rename(&tmp, dir.path().join("4242.json")).unwrap();
 
-        let deadline = Instant::now() + Duration::from_secs(30);
+        let deadline = Instant::now() + testwait::EVENT_BOUND;
         let mut seen = Vec::new();
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
-            assert!(!left.is_zero(), "no File(4242) event in 30 s, saw {seen:?}");
+            assert!(!left.is_zero(), "no File(4242) event came, saw {seen:?}");
             if let Ok(event) = receiver.recv_timeout(left) {
                 if event == DirEvent::File(Pid::new(4242)) {
                     break;

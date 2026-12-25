@@ -12,6 +12,7 @@ wait-timeout.workspace = true
 childenv.workspace = true
 gitscratch = { workspace = true, features = ["testing"] }
 tempfile.workspace = true
+testwait.workspace = true
 
 [lints]
 workspace = true

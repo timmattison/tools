@@ -125,16 +125,17 @@ const CTRL_C: u8 = 0x03;
 
 /// The longest that a wait of a test runs. It bounds a hang, and no test
 /// asserts a duration.
-const PATIENCE: Duration = Duration::from_secs(30);
+const PATIENCE: Duration = testwait::EVENT_BOUND;
 
 /// The time between two looks at the state that a wait waits for.
 const GLANCE: Duration = Duration::from_millis(10);
 
-/// The time after which a child ends itself.
+/// The time after which a child ends itself. It is longer than all of the waits
+/// of one test together.
 ///
 /// The drop of a child ends it too. A test run that somebody kills drops
 /// nothing, and this bound then ends the child.
-const LIFE_OF_A_CHILD: Duration = Duration::from_secs(120);
+const LIFE_OF_A_CHILD: Duration = testwait::PARTNER_LIFE;
 
 /// The exit code of a child that reached [`LIFE_OF_A_CHILD`].
 const EXIT_TOO_OLD: i32 = 99;

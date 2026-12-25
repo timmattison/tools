@@ -317,7 +317,7 @@ mod tests {
     use super::*;
 
     /// A time limit that no stub that finishes comes near.
-    const GENEROUS_LIMIT: Duration = Duration::from_secs(60);
+    const GENEROUS_LIMIT: Duration = testwait::EVENT_BOUND;
 
     /// The instant that the pure tests use as the present.
     fn now() -> SystemTime {
@@ -796,7 +796,11 @@ mod tests {
     #[test]
     fn a_stub_that_runs_past_the_bound_fails_and_the_call_returns_in_time() {
         let dir = TempDir::new().unwrap();
-        let stub = write_stub(&dir, "gh-slow", "exec sleep 120");
+        let stub = write_stub(
+            &dir,
+            "gh-slow",
+            &format!("exec sleep {}", testwait::PARTNER_LIFE.as_secs()),
+        );
         let started = Instant::now();
         let outcome = run_lookup(
             stub.as_os_str(),
@@ -804,7 +808,7 @@ mod tests {
             None,
             Duration::from_millis(300),
         );
-        assert!(started.elapsed() < Duration::from_secs(60));
+        assert!(started.elapsed() < testwait::EVENT_BOUND);
         assert!(
             matches!(&outcome, LookupOutcome::Failed(reason) if reason.contains("300ms")),
             "{outcome:?}"

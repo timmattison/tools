@@ -637,11 +637,7 @@ fn follow_modules(files: &mut Vec<PathBuf>) -> Result<(), GitEnvSweepError> {
     Ok(())
 }
 
-/// The module files that the `mod name;` declarations of `file` name, also
-/// those in inline modules, to any depth.
-///
-/// The walk does not read a function body or a macro body. rustc permits a file
-/// module there only with a `#[path]`.
+/// The module files that `file` declares, as [`modules_of`] finds them.
 fn declared_modules(file: &Path) -> Result<Vec<PathBuf>, GitEnvSweepError> {
     let source = fs::read_to_string(file).map_err(|source| GitEnvSweepError::ReadSource {
         path: file.to_path_buf(),
@@ -653,18 +649,33 @@ fn declared_modules(file: &Path) -> Result<Vec<PathBuf>, GitEnvSweepError> {
     };
     let parsed = syn::parse_file(&source).map_err(parse_error)?;
 
+    modules_of(file, &parsed.items)
+}
+
+/// The module files that the `mod name;` declarations of `items` name, also
+/// those in inline modules, to any depth. `items` are items of `file`.
+///
+/// The walk does not read a function body or a macro body. rustc permits a file
+/// module there only with a `#[path]`.
+pub(crate) fn modules_of(
+    file: &Path,
+    items: &[syn::Item],
+) -> Result<Vec<PathBuf>, GitEnvSweepError> {
     // One file does not tell if it is a target root, whose modules are beside
     // it, or a module, whose modules are in the directory of its name.
     let beside = file.with_file_name("");
     let below = file.with_extension("");
     let mut modules = Vec::new();
     module_files(
-        &parsed.items,
+        items,
         std::slice::from_ref(&beside),
         &[beside.clone(), below],
         &mut modules,
     )
-    .map_err(parse_error)?;
+    .map_err(|source| GitEnvSweepError::ParseSource {
+        path: file.to_path_buf(),
+        source,
+    })?;
     Ok(modules)
 }
 

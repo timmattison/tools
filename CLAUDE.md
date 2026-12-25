@@ -1213,26 +1213,36 @@ of a count says nothing about the time. `QUIET * 2` passes.
 ### The Guard
 
 `repo_guards::wait_bounds` parses each file below `src/<crate>/tests` that cargo
-compiles, and it reads the body of each macro call. It refuses a time below 60 s
-in three positions:
+compiles, and the test code below `src/<crate>/src`: each item that only a test
+build compiles, such as a `#[cfg(test)]` module, and each file that such an item
+declares. The other items of the same file are product code, and a short time is
+correct there. The guard also reads the body of each macro call. It refuses a
+time below 60 s in three positions:
 
 - An argument of a call whose name has the word `wait`, `timeout` or `deadline`
   between its underscores, or of a helper of the tests that waits for that
   parameter. `recv_timeout` has such a word, and `await_line` does not.
-- A deadline: an instant plus a time.
+- A deadline: a read of the clock plus a time.
 - A comparison with an elapsed time.
 
 Sample data, virtual time, an option of the product, and the argument of a
 `sleep` pass. An unused `Duration` constant has no position, thus the guard
 judges it by its name.
 
+Virtual time comes from one read of the clock in a variable, for example
+`schedule.on_change(start + Duration::from_secs(2))`. Such a sum is a limit only
+when the test compares it with a read of the clock, or waits for it.
+
 A file that does not parse is a refusal, and so is a workspace with no test
-file.
+code.
 
 ### What the Guard Does Not Prove
 
-- The `#[cfg(test)]` modules below `src/*/src/` are not in the read set. Issue
-  #965 adds them. Remove this line when it does.
+- Below `src/<crate>/src`, the guard reads whole items. It does not read a method
+  with a `#[cfg(test)]` in an `impl` of the product, a statement with one, or a
+  module that a feature also compiles, as `any(test, feature = "testing")` does.
+- The guard does not find a deadline from an instant in a variable that goes
+  through a struct field or a closure before the test compares it.
 - The guard does not compute a time that comes out of a struct field, an `if`,
   a `match`, the fallback of `unwrap_or`, an environment variable, or a constant
   of the product.
@@ -1249,10 +1259,11 @@ file.
 
 ### Crates Currently Using testwait
 
-`beta`, `bibibi`, `ccviz`, `chf`, `cwt`, `drun`, `faulte`, `gitscratch`,
-`glance`, `gsw`, `httpfile`, `ic`, `krt`, `lg`, `msgs`, `nle`, `op-cache`,
-`popstop`, `prgz`, `repo-guards`, `sirn`, `stopsignals`, `subito`, `swt`,
-`termvideo`, `thermal-watch`, `wb`, `wdid`, `wn`.
+`beta`, `bibibi`, `cctop`, `ccviz`, `chf`, `cwt`, `drun`, `faulte`,
+`gitscratch`, `glance`, `gsw`, `ha`, `httpfile`, `ic`, `krt`, `lg`, `msgs`,
+`nle`, `nle-plugins`, `op-cache`, `popstop`, `prcp`, `prgz`, `repo-guards`,
+`runlimit`, `seescc`, `sirn`, `stopsignals`, `subito`, `swt`, `termbar`,
+`termgfx`, `termstate`, `termvideo`, `thermal-watch`, `ufa`, `wb`, `wdid`, `wn`.
 
 `repo-guards` reads the value of `testwait::EVENT_BOUND` for the guard. Each other
 crate takes `testwait` as a dev-dependency.

@@ -49,6 +49,7 @@ libc.workspace = true
 # A test that starts a child process starts it through the one entrance, so the
 # child sheds the GIT_ variables that a hook exports.
 childenv.workspace = true
+testwait.workspace = true
 
 [lints]
 workspace = true

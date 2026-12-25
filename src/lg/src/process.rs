@@ -507,7 +507,7 @@ mod tests {
         assert!(matches!(start_time(pid), Ok(Some(_))));
         child.0.kill().unwrap();
         // The child is not reaped yet: it is a zombie until `wait`.
-        let bound = Instant::now() + Duration::from_secs(10);
+        let bound = Instant::now() + testwait::EVENT_BOUND;
         while matches!(start_time(pid), Ok(Some(_))) {
             assert!(Instant::now() < bound, "the zombie still has a start time");
             std::thread::sleep(Duration::from_millis(10));
@@ -545,7 +545,7 @@ mod tests {
         use std::time::{Duration, Instant};
 
         let child = Sleeper::start();
-        let bound = Instant::now() + Duration::from_secs(60);
+        let bound = Instant::now() + testwait::EVENT_BOUND;
         loop {
             let name = command_name(child.pid()).unwrap();
             if name.as_deref() == Some("sleep") {

@@ -863,7 +863,7 @@ mod tests {
 
     /// The time that a test of [`holder`] waits for its answer. A correct
     /// `holder` answers at once, so only a defect uses this time.
-    const HOLDER_BOUND: Duration = Duration::from_secs(30);
+    const HOLDER_BOUND: Duration = testwait::EVENT_BOUND;
 
     /// Makes a FIFO at `path`.
     fn make_fifo(path: &Path) {

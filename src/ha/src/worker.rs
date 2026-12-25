@@ -1700,7 +1700,13 @@ mod tests {
     use crate::target::Target;
 
     /// The longest a test waits for one update.
-    const WAIT: Duration = Duration::from_secs(30);
+    const WAIT: Duration = testwait::EVENT_BOUND;
+
+    /// The time in which no update must arrive after the last cycle.
+    const QUIET_AFTER_THE_LAST_CYCLE: Duration = Duration::from_secs(1);
+
+    /// The time in which no update must arrive during a rate limit backoff.
+    const QUIET_IN_A_BACKOFF: Duration = Duration::from_millis(300);
 
     /// The answers and the call log of a [`FakeSource`].
     #[derive(Default)]
@@ -2289,7 +2295,7 @@ mod tests {
 
         assert!(matches!(first.last(), Some(Update::CycleDone { .. })));
         assert!(matches!(second.last(), Some(Update::CycleDone { .. })));
-        let third = worker.updates.recv_timeout(Duration::from_secs(1));
+        let third = worker.updates.recv_timeout(QUIET_AFTER_THE_LAST_CYCLE);
         assert_eq!(third, Err(RecvTimeoutError::Timeout), "a third cycle ran");
     }
 
@@ -3855,7 +3861,7 @@ mod tests {
         ));
 
         watch(&worker, &[5]);
-        let quiet = worker.updates.recv_timeout(Duration::from_millis(300));
+        let quiet = worker.updates.recv_timeout(QUIET_IN_A_BACKOFF);
         let calls_during_backoff = job_calls(&fake);
         refresh(&worker);
         let cycle = one_cycle(&worker);

@@ -31,6 +31,7 @@ childenv.workspace = true
 # that fails to run with ETXTBSY on Linux.
 gitscratch = { workspace = true, features = ["testing"] }
 tempfile.workspace = true
+testwait.workspace = true
 # The tests build components from the WIT files and from core modules in the
 # text format, thus they need no WASM toolchain.
 wat.workspace = true

@@ -109,7 +109,7 @@ mod tests {
     use super::*;
 
     /// A time limit that no stub that finishes comes near.
-    const GENEROUS_LIMIT: Duration = Duration::from_secs(60);
+    const GENEROUS_LIMIT: Duration = testwait::EVENT_BOUND;
 
     /// Writes an executable `#!/bin/sh` script into `dir` and returns its path.
     fn write_stub(dir: &TempDir, name: &str, body: &str) -> std::path::PathBuf {
@@ -163,11 +163,15 @@ mod tests {
     #[test]
     fn run_with_limit_gives_up_on_a_program_that_hangs() {
         let dir = TempDir::new().unwrap();
-        let stub = write_stub(&dir, "hangs", "exec sleep 120");
+        let stub = write_stub(
+            &dir,
+            "hangs",
+            &format!("exec sleep {}", testwait::PARTNER_LIFE.as_secs()),
+        );
         let limit = Duration::from_millis(500);
         let started = Instant::now();
         let result = run_with_limit(&mut childenv::fixture_command(&stub), limit);
-        assert!(started.elapsed() < Duration::from_secs(60));
+        assert!(started.elapsed() < testwait::EVENT_BOUND);
         assert!(
             matches!(result, Err(RunFailure::TimedOut(reported)) if reported == limit),
             "{result:?}"

@@ -373,7 +373,7 @@ mod tests {
 
     /// The longest wait of any test. The machine of the tests can be under a
     /// heavy load, and a wait ends early when its condition holds.
-    const BOUND: Duration = Duration::from_secs(60);
+    const BOUND: Duration = testwait::EVENT_BOUND;
 
     /// The pause between two looks at a condition.
     const LOOK: Duration = Duration::from_millis(1);

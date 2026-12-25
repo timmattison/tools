@@ -287,7 +287,7 @@ const FRAMES_BEFORE_THE_RENDER_GOES: usize = 3;
 /// each round. It stops at the first round that gets no work.
 async fn run_rounds(dom: &mut VirtualDom, rounds: usize) {
     for _ in 0..rounds {
-        if tokio::time::timeout(SETTLE_ROUND_TIMEOUT, dom.wait_for_work())
+        if tokio::time::timeout(SETTLE_ROUND, dom.wait_for_work())
             .await
             .is_err()
         {
@@ -335,8 +335,8 @@ fn render_empty_app() -> String {
 
 /// The most rounds that `settle` waits for.
 const MAX_SETTLE_ROUNDS: usize = 50;
-/// The longest that one round of `settle` waits for work.
-const SETTLE_ROUND_TIMEOUT: Duration = Duration::from_millis(100);
+/// The time with no work that ends `settle`.
+const SETTLE_ROUND: Duration = Duration::from_millis(100);
 /// The text below an analyzer during a run.
 const ANALYZERS_RUN: &str = "The analyzers run now.";
 /// The text of the Open Recording button.
@@ -1375,7 +1375,7 @@ impl Window {
             "`settle` does not wait for the end of a run of the analyzers"
         );
         for _ in 0..MAX_SETTLE_ROUNDS {
-            if tokio::time::timeout(SETTLE_ROUND_TIMEOUT, self.dom.wait_for_work())
+            if tokio::time::timeout(SETTLE_ROUND, self.dom.wait_for_work())
                 .await
                 .is_err()
             {
@@ -1909,7 +1909,7 @@ async fn window_with_recording(fakes: &Fakes) -> Window {
 /// The longest that the open of the fixture recording can take before
 /// `opening_a_recording_ends_its_render` calls its render endless. The open
 /// takes about 0.1 s.
-const OPEN_BOUND: Duration = Duration::from_secs(60);
+const OPEN_BOUND: Duration = testwait::EVENT_BOUND;
 
 #[test]
 fn opening_a_recording_ends_its_render() {

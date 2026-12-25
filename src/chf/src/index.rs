@@ -824,7 +824,7 @@ mod tests {
     use super::{candidates_from, run_with, IndexEvent};
 
     /// The longest that the listing of the backups waits for the own session.
-    const WAIT_BOUND: Duration = Duration::from_secs(30);
+    const WAIT_BOUND: Duration = testwait::EVENT_BOUND;
 
     /// The own sessions arrive while the listing of the backups still runs.
     #[test]

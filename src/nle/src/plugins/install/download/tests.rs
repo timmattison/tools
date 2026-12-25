@@ -302,15 +302,17 @@ async fn a_server_with_no_trusted_certificate_is_refused() {
     );
 }
 
-/// The server never answers, thus a short time cannot fail this test on a slow
-/// machine.
+/// The time in which the server gives no answer. It never answers, thus a short
+/// time cannot fail the test on a slow machine.
+const QUIET_SERVER: Duration = Duration::from_millis(50);
+
 #[tokio::test]
 async fn a_server_that_does_not_answer_is_refused() {
     let server = server(manifest("plugin.wasm"), Reply::NoEnd).await;
     server.serve(MANIFEST, Reply::Silence);
     let trusted = server.downloader();
     let downloader = Downloader::configured(move |client| {
-        (trusted.configure)(client).read_timeout(Duration::from_millis(50))
+        (trusted.configure)(client).read_timeout(QUIET_SERVER)
     });
     let error = downloader
         .offer(&server.url(MANIFEST))

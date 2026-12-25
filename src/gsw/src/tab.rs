@@ -105,7 +105,7 @@ fn run_in(
 #[cfg(all(test, unix))]
 mod run_tests {
     use super::*;
-    use crate::shell::stub_shell::{alive, kill_now, StubShell, GAVE_UP_WITHIN, HANG_DEADLINE};
+    use crate::shell::stub_shell::{alive, kill_now, StubShell, GAVE_UP_WITHIN, QUIET_HANG};
     use std::time::Instant;
 
     /// The default command, which is what most tests here run.
@@ -251,7 +251,7 @@ mod run_tests {
             &stp(),
             workdir.path(),
             scratch.path(),
-            HANG_DEADLINE,
+            QUIET_HANG,
         );
         assert!(
             started.elapsed() < GAVE_UP_WITHIN,
@@ -261,7 +261,7 @@ mod run_tests {
             outcome,
             TabOutcome::Failed(format!(
                 "stp has not finished after {}s",
-                HANG_DEADLINE.as_secs()
+                QUIET_HANG.as_secs()
             )),
         );
         let pid = stub.wait_for_pid();

@@ -459,7 +459,7 @@ mod tests {
         let server = TestServer::routing(&routes, &first).await;
         let client = client_talking_to(server.origin());
 
-        let outcome = tokio::time::timeout(std::time::Duration::from_secs(60), client.get_hosts())
+        let outcome = tokio::time::timeout(testwait::EVENT_BOUND, client.get_hosts())
             .await
             .expect("the walk must stop on its own");
 

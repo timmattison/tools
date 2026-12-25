@@ -374,10 +374,10 @@ mod tests {
     use crate::github::test_answers::{ACCEPTED, CREATED};
 
     /// A time limit that no stub that finishes comes near.
-    const GENEROUS_LIMIT: Duration = Duration::from_secs(60);
+    const GENEROUS_LIMIT: Duration = testwait::EVENT_BOUND;
 
     /// How long a test waits for an outcome before it fails.
-    const OUTCOME_DEADLINE: Duration = Duration::from_secs(60);
+    const OUTCOME_DEADLINE: Duration = testwait::EVENT_BOUND;
 
     /// The answer of GitHub for a run that finished.
     const CONFLICT: &str = "HTTP/2.0 409 Conflict\nContent-Type: application/json\r\n\r\n{\"message\":\"Cannot cancel a workflow run that is completed.\"}";
@@ -400,7 +400,8 @@ mod tests {
         format!("cat \"$(dirname \"$0\")/answer.out\"\nexit {exit}")
     }
 
-    /// Reads outcomes every 20 ms until one arrives, for at most 60 s.
+    /// Reads outcomes every 20 ms until one arrives, for at most
+    /// [`OUTCOME_DEADLINE`].
     fn wait_for_outcome(sender: &GhActionSender) -> ActionOutcome {
         let start = Instant::now();
         while start.elapsed() < OUTCOME_DEADLINE {

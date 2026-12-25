@@ -1140,7 +1140,7 @@ mod tests {
 
     /// The longest that a test waits for the child. The wait ends as soon as
     /// the condition is true, so the bound only matters on a loaded machine.
-    const BOUND: Duration = Duration::from_secs(60);
+    const BOUND: Duration = testwait::EVENT_BOUND;
 
     /// The time between two checks while a test waits for an event.
     const POLL: Duration = Duration::from_millis(100);
@@ -1148,9 +1148,14 @@ mod tests {
     /// The pause after an answer of no event.
     const PAUSE: Duration = Duration::from_millis(10);
 
-    /// The text that makes a stub live for at most 60 seconds. Every stub
-    /// carries it, so a stub cannot outlive a test run that was killed.
-    const STUB_LIFETIME: &str = "i=0; while [ $i -lt 600 ]; do i=$((i+1)); sleep 0.1; done";
+    /// The text that makes a stub live for at least [`testwait::PARTNER_LIFE`].
+    /// It is the partner of [`BOUND`], thus no stub ends while a test waits for
+    /// a stop. Every stub carries it, so the stub of a test run that was killed
+    /// ends too.
+    fn stub_lifetime() -> String {
+        let turns = testwait::PARTNER_LIFE.as_secs() * 10;
+        format!("i=0; while [ $i -lt {turns} ]; do i=$((i+1)); sleep 0.1; done")
+    }
 
     /// Gives the arguments of `/bin/sh` that run `script`.
     fn shell(script: &str) -> Vec<String> {
@@ -1161,7 +1166,7 @@ mod tests {
     /// its time limit.
     fn stub_printing(before: &str, text: &str) -> TopStream {
         let text = shellquote::shell_quote(text);
-        let script = format!("{before} printf '%s' {text}; {STUB_LIFETIME}");
+        let script = format!("{before} printf '%s' {text}; {}", stub_lifetime());
         TopStream::spawn("/bin/sh", &shell(&script)).expect("the shell starts")
     }
 

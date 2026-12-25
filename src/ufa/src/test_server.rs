@@ -742,7 +742,7 @@ mod tests {
     /// The server closes each connection after it writes the answer, so a
     /// read to the end of the stream ends at once. The bound only stops a
     /// server that keeps the connection open from holding the test forever.
-    const ANSWER_PATIENCE: Duration = Duration::from_secs(30);
+    const ANSWER_PATIENCE: Duration = testwait::EVENT_BOUND;
 
     /// The header name that tells a client what happens to the connection
     /// after this answer.

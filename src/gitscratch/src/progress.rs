@@ -386,7 +386,7 @@ mod tests {
 
     #[test]
     fn the_poll_reads_while_the_watched_call_blocks() {
-        const WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+        const WAIT: std::time::Duration = testwait::EVENT_BOUND;
         const STEP: std::time::Duration = std::time::Duration::from_millis(10);
 
         let dir = tempfile::tempdir().expect("make a state directory");

@@ -872,13 +872,13 @@ mod tests {
     use super::*;
 
     /// The longest a test waits for the supervisor to answer the interrupt.
-    const TEST_TIMEOUT: Duration = Duration::from_secs(5);
+    const TEST_TIMEOUT: Duration = testwait::EVENT_BOUND;
 
     /// The wait the supervisor takes after the failure of an attempt.
     ///
-    /// The wait is long, so the interrupt of the test arrives inside it and
-    /// the supervisor never starts a second attempt.
-    const LONG_WAIT: Duration = Duration::from_secs(30);
+    /// The wait is longer than [`TEST_TIMEOUT`], so the interrupt of the test
+    /// arrives inside it and the supervisor never starts a second attempt.
+    const LONG_WAIT: Duration = testwait::PARTNER_LIFE;
 
     /// The wait before the test interrupts the supervisor.
     const BEFORE_INTERRUPT: Duration = Duration::from_millis(200);
@@ -918,7 +918,8 @@ mod tests {
             reported,
             format!(
                 "the tool could not open a connection to the broker: {NO_CREDENTIALS}. \
-Trying again in 30s.\n"
+Trying again in {}s.\n",
+                LONG_WAIT.as_secs()
             ),
             "a failure that never reached a broker must not read as a failure of the \
 connection, and must not name its cause twice"

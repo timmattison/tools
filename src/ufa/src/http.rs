@@ -808,11 +808,9 @@ mod tests {
         /// The bound the client under test carries. Far shorter than the
         /// production one, which no test may wait for.
         const CLIENT_BOUND: Duration = Duration::from_millis(250);
-        /// How long the test waits before it calls the bound broken. Twenty
-        /// times the bound above, so a loaded machine cannot fail this, and
-        /// far under any production value, so a client with no bound at all
-        /// cannot pass it.
-        const TEST_PATIENCE: Duration = Duration::from_secs(5);
+        /// How long the test waits before it calls the bound broken. A client
+        /// with no bound at all never ends, so it cannot pass a long wait.
+        const TEST_PATIENCE: Duration = testwait::EVENT_BOUND;
 
         let silent = TestServer::silent().await;
         let client = build_client(

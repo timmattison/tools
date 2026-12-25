@@ -412,7 +412,7 @@ mod tests {
     }
 
     /// How long a test waits for a call that must not wait for the build.
-    const CALL_TIMEOUT: Duration = Duration::from_secs(20);
+    const CALL_TIMEOUT: Duration = testwait::EVENT_BOUND;
 
     /// An app state whose cache build stops at its first `Building` status
     /// until the test drops this value.

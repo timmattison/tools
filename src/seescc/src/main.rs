@@ -382,16 +382,28 @@ mod tests {
     fn run_stats_process_times_out_on_a_hung_child() {
         // A wedged sccache (network backend stall, server restart, socket
         // exhaustion) must NOT block the single-threaded watch loop forever.
-        // run_stats_process must enforce its deadline: a stub that sleeps far
+        // run_stats_process must enforce its deadline: a stub that waits far
         // past a short timeout has to return an Err naming the timeout, and the
-        // call must return well before the stub's own sleep elapses — proving
-        // the deadline ended the wait, not the child exiting.
+        // call must return before the stub ends by itself — proving the
+        // deadline ended the wait, not the child exiting.
         let dir = tempfile::tempdir().expect("tempdir");
         let stub = dir.path().join("sccache");
-        // Sleep 5s, well past the 200ms deadline below; if it ever printed it
-        // would print valid-looking output, so an Ok result means the deadline
-        // was ignored.
-        write_executable_stub(&stub, "#!/bin/sh\nsleep 5\necho '{}'\n");
+        // The stub waits for a child of its own, which holds the pipes open
+        // after the deadline kills the stub. That child ends when the directory
+        // of this test is gone, or after PARTNER_LIFE. If the stub ever printed
+        // it would print valid-looking output, so an Ok result means the
+        // deadline was ignored.
+        let life = testwait::PARTNER_LIFE.as_secs();
+        write_executable_stub(
+            &stub,
+            &format!(
+                "#!/bin/sh\n\
+                 dir=$(dirname \"$0\")\n\
+                 (i=0; while [ -d \"$dir\" ] && [ $i -lt {life} ]; do sleep 1; i=$((i + 1)); done) &\n\
+                 wait\n\
+                 echo '{{}}'\n"
+            ),
+        );
 
         let timeout = Duration::from_millis(200);
         let start = std::time::Instant::now();
@@ -408,9 +420,9 @@ mod tests {
             "the error must name the timeout, got: {message}"
         );
         assert!(
-            elapsed < Duration::from_secs(3),
-            "the deadline (200ms) must cut the wait short, not the child's 5s \
-             sleep — returned after {elapsed:?}"
+            elapsed < testwait::EVENT_BOUND,
+            "the deadline (200ms) must cut the wait short, not the end of the \
+             child — returned after {elapsed:?}"
         );
     }
 
@@ -423,7 +435,7 @@ mod tests {
         let stub = dir.path().join("sccache");
         write_executable_stub(&stub, "#!/bin/sh\nprintf '{\"ok\":true}'\n");
 
-        let out = run_stats_process(&stub.display().to_string(), Duration::from_secs(10))
+        let out = run_stats_process(&stub.display().to_string(), testwait::EVENT_BOUND)
             .expect("a fast child must succeed");
         assert_eq!(out, "{\"ok\":true}");
     }
@@ -446,7 +458,7 @@ mod tests {
             "#!/bin/sh\nprintf '\\377Warning: locale noise\\n{\"ok\":true}\\n'\n",
         );
 
-        let out = run_stats_process(&stub.display().to_string(), Duration::from_secs(10))
+        let out = run_stats_process(&stub.display().to_string(), testwait::EVENT_BOUND)
             .expect("a non-UTF-8 byte on stdout must be decoded lossily, not rejected");
         assert!(
             out.contains('\u{FFFD}'),
@@ -478,7 +490,7 @@ mod tests {
             "#!/bin/sh\necho 'sccache: error: server is shutting down'\nexit 1\n",
         );
 
-        let result = run_stats_process(&stub.display().to_string(), Duration::from_secs(10));
+        let result = run_stats_process(&stub.display().to_string(), testwait::EVENT_BOUND);
         assert!(result.is_err(), "a non-zero exit must return Err, got Ok");
         let message = result.unwrap_err().to_string();
         assert!(
@@ -500,7 +512,7 @@ mod tests {
             "#!/bin/sh\necho 'sccache: error: stderr diagnostic here' >&2\nexit 1\n",
         );
 
-        let result = run_stats_process(&stub.display().to_string(), Duration::from_secs(10));
+        let result = run_stats_process(&stub.display().to_string(), testwait::EVENT_BOUND);
         assert!(result.is_err(), "a non-zero exit must return Err, got Ok");
         let message = result.unwrap_err().to_string();
         assert!(

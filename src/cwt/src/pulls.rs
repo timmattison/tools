@@ -263,7 +263,7 @@ mod tests {
     use super::*;
 
     /// A time limit that no stub that finishes comes near.
-    const GENEROUS_LIMIT: Duration = Duration::from_secs(60);
+    const GENEROUS_LIMIT: Duration = testwait::EVENT_BOUND;
 
     /// Writes an executable `#!/bin/sh` script into `dir` and returns its path.
     fn write_stub(dir: &TempDir, name: &str, body: &str) -> std::path::PathBuf {
@@ -613,8 +613,11 @@ mod tests {
     #[test]
     fn a_gh_that_hangs_gives_a_warning_when_the_limit_ends() {
         let started = Instant::now();
-        let found = failing_lookup("exec sleep 120", Duration::from_millis(500));
-        assert!(started.elapsed() < Duration::from_secs(60));
+        let found = failing_lookup(
+            &format!("exec sleep {}", testwait::PARTNER_LIFE.as_secs()),
+            Duration::from_millis(500),
+        );
+        assert!(started.elapsed() < testwait::EVENT_BOUND);
         let warning = single_line_warning(&found);
         assert!(warning.contains("github.com/owner/one"), "{warning}");
         assert!(warning.contains("gh did not answer in 500ms"), "{warning}");

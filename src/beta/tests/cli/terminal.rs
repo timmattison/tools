@@ -34,7 +34,7 @@ pub const ROWS: u16 = 30;
 pub const READY: &str = "READY";
 
 /// The longest time of a wait. It bounds a hang, and no test measures it.
-const PATIENCE: Duration = Duration::from_secs(60);
+const PATIENCE: Duration = testwait::EVENT_BOUND;
 
 /// The pause between two looks at a state.
 const GLANCE: Duration = Duration::from_millis(20);

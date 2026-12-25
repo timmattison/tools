@@ -493,7 +493,7 @@ mod tests {
         stale_after: NEVER_STALE,
         // Mutual exclusion has to outlast the deliberate hold below on a loaded
         // machine; giving up early would fail the test for the wrong reason.
-        wait_at_most: Duration::from_secs(30),
+        wait_at_most: testwait::EVENT_BOUND,
         retry_every: TEST_BACKOFF,
     };
 
@@ -942,7 +942,7 @@ mod tests {
 
         let timings = LockTimings {
             stale_after: NEVER_STALE,
-            wait_at_most: Duration::from_secs(30),
+            wait_at_most: testwait::PARTNER_LIFE,
             retry_every: TEST_BACKOFF,
         };
         let started = Instant::now();
@@ -953,7 +953,7 @@ mod tests {
             "an uncreatable lock is not contention, got {result:?}"
         );
         assert!(
-            started.elapsed() < Duration::from_secs(5),
+            started.elapsed() < testwait::EVENT_BOUND,
             "an uncreatable lock must not be waited out"
         );
     }

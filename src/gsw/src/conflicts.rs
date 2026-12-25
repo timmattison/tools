@@ -471,7 +471,7 @@ mod tests {
     /// A run against a fixture takes well under a second. The bound is for a
     /// thread that hangs, because a test that waits for such a thread holds
     /// the suite for the life of the session.
-    const WAIT: Duration = Duration::from_secs(30);
+    const WAIT: Duration = testwait::EVENT_BOUND;
 
     /// How long the quit probe holds the rebase scratch worktree after it sees
     /// the stop flag.

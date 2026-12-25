@@ -32,6 +32,7 @@ thiserror.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+testwait.workspace = true
 unicode-width.workspace = true
 
 [lints]

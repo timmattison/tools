@@ -568,7 +568,7 @@ async fn a_replaced_run_never_shows_and_two_runs_never_go_together() {
         filter: time_dilation::applied(FilterRegion::All, speed),
     }]);
     // The second run must not start during the first one.
-    let early = document.window.until(reports.recv(), SETTLE_ROUND_TIMEOUT);
+    let early = document.window.until(reports.recv(), SETTLE_ROUND);
     assert_eq!(early.await, None);
     release.send(()).expect("the first run waits");
     for report in [RunEvent::Ended(10.0), RunEvent::Started(5.0)] {
@@ -576,7 +576,7 @@ async fn a_replaced_run_never_shows_and_two_runs_never_go_together() {
         assert_eq!(next.await, Some(Some(report)));
     }
     // The app gets time to show a result of the first run, which is wrong.
-    let none = document.window.until(reports.recv(), SETTLE_ROUND_TIMEOUT);
+    let none = document.window.until(reports.recv(), SETTLE_ROUND);
     assert_eq!(none.await, None);
     let page = document.page();
     assert!(page.contains(ANALYZERS_RUN), "{page}");

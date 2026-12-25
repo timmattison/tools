@@ -350,7 +350,6 @@ impl fmt::Display for Shown<'_> {
 mod tests {
     use super::*;
     use crate::connection::{HostNaming, RemoteBinary};
-    use std::time::Duration;
 
     /// The PID of the lines in these tests.
     fn pid() -> Pid {
@@ -506,7 +505,7 @@ mod tests {
             let _ = sender.send(await_ready(&mut child).ok());
         });
         let line = receiver
-            .recv_timeout(Duration::from_secs(60))
+            .recv_timeout(testwait::EVENT_BOUND)
             .expect("the start blocked on a full stderr pipe");
         assert_eq!(line.as_deref(), Some("up\n"));
     }
