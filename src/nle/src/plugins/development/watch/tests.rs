@@ -169,6 +169,30 @@ async fn the_watch_tells_of_a_target_of_a_link_that_a_build_makes_again() {
     }
 }
 
+/// A build can make a new tree, and rename it into the place of any directory
+/// above the plugin. That rename gives no event inside the old directory.
+#[tokio::test]
+async fn the_watch_tells_of_a_new_directory_at_each_level_above_the_folder() {
+    let folder = Path::new("out/plugins/hide");
+    for swapped in ["out/plugins/hide", "out/plugins", "out"] {
+        let root = tempfile::tempdir().expect("a temporary folder");
+        let plugin = root.path().join(folder);
+        fs::create_dir_all(&plugin).expect("the folders");
+        let mut watch = FolderWatch::new(vec![plugin.clone()]);
+        start(&mut watch).await;
+
+        let new = root.path().join("new");
+        let below = folder.strip_prefix(swapped).expect("a part of the folder");
+        fs::create_dir_all(new.join(below)).expect("the new folders");
+        fs::rename(root.path().join(swapped), root.path().join("old")).expect("no old tree");
+        fs::rename(&new, root.path().join(swapped)).expect("the new tree in its place");
+        assert_change(&mut watch, &format!("a new {swapped}")).await;
+        start(&mut watch).await;
+        write(&plugin.join("plugin.wasm"));
+        assert_change(&mut watch, &format!("a file below the new {swapped}")).await;
+    }
+}
+
 /// The walk along the links has an end.
 #[cfg(unix)]
 #[tokio::test]
