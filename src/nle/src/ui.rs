@@ -355,7 +355,7 @@ impl Services {
     ///
     /// The command takes a `String`, so a path that is not valid UTF-8 loses
     /// its invalid bytes.
-    pub(crate) fn desktop(_development: Vec<PathBuf>) -> Self {
+    pub(crate) fn desktop(development: Vec<PathBuf>) -> Self {
         Self::new(
             || {
                 Box::pin(async {
@@ -393,7 +393,7 @@ impl Services {
                     sender.send(progress).ok();
                 }))
             },
-            PluginStore::desktop(),
+            PluginStore::desktop().with_development(development),
         )
     }
 
