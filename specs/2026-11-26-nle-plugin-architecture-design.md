@@ -1126,8 +1126,9 @@ The rules of a reload:
   directory at any level above it, or a link with a new target, also does not
   stop it. `<dir>` can be absent when the editor starts. There is no watch above
   `<dir>`, because on macOS such a watch gets each event below that directory.
-- **A reload touches only the plugins whose files changed.** Each other plugin
-  keeps its instance and its log.
+- **A reload touches only the plugins whose files changed**, and those whose last
+  load failed for a cause that is not in the files. Each other plugin keeps its
+  instance and its log.
 - **Among the development folders, the names of the present manifests count.** If
   a change gives two folders the same `name`, the editor keeps the last version
   of each plugin that ran, and each folder shows the error.

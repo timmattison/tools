@@ -270,7 +270,8 @@ impl Plugins {
     }
 
     /// Loads the plugin of each development folder whose files changed since the
-    /// last load. The plugins of now stay until the end of that load.
+    /// last load, or whose last load failed for a cause that is not in its files.
+    /// The plugins of now stay until the end of that load.
     async fn reload_development(mut self) {
         let _turn = self.take_turn().await;
         let Some(old) = self.last_plugins() else {
