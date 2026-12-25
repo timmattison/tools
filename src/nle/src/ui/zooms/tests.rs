@@ -300,6 +300,9 @@ fn the_panel_adds_edits_and_removes_a_zoom() {
     assert!(page.contains("class=\"zooms-panel\""), "{page}");
     assert!(page.contains(">Zooms<"), "{page}");
     assert!(page.contains("No zooms yet"), "{page}");
+    // Only the level has a largest value. The stepper stops at it.
+    assert!(page.contains("min=\"1\" max=\"8\""), "{page}");
+    assert_eq!(page.matches(" max=").count(), 1, "{page}");
 
     panel.fill(MARKER_TEXTS);
     panel.click_add();
