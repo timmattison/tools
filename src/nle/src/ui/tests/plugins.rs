@@ -2,8 +2,11 @@
 //! a plugins directory and a settings file of its own.
 
 use std::fs;
+use std::sync::{Condvar, PoisonError};
 
+use nle_plugins::{Host, HostError};
 use tempfile::TempDir;
+use tokio::sync::Notify;
 
 use super::*;
 use crate::plugins::fixtures::{host, install_in, CONFORMANCE, IN_PLACE_FORM, SPAN_FORM};
@@ -65,7 +68,77 @@ impl Home {
     }
 }
 
+/// A gate before the host of one test. After [`Gate::hold_next`], it holds the
+/// next load that asks for the host. Such a load read its files already. Each other
+/// load passes.
+struct Gate {
+    state: Mutex<GateState>,
+    opened: Condvar,
+    /// The notice that the gate holds a load.
+    arrived: Notify,
+}
+
+#[derive(PartialEq)]
+enum GateState {
+    Open,
+    HoldsNext,
+    Holds,
+}
+
+impl Gate {
+    const fn new() -> Self {
+        Self {
+            state: Mutex::new(GateState::Open),
+            opened: Condvar::new(),
+            arrived: Notify::const_new(),
+        }
+    }
+
+    /// Holds the next load until the answer goes away.
+    fn hold_next(&'static self) -> HeldGate {
+        self.set(GateState::HoldsNext);
+        HeldGate(self)
+    }
+
+    fn set(&self, state: GateState) {
+        *self.state.lock().unwrap_or_else(PoisonError::into_inner) = state;
+        self.opened.notify_all();
+    }
+
+    /// The host of the tests, after the gate.
+    fn host(&self) -> Result<&'static Host, &'static HostError> {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if *state == GateState::HoldsNext {
+            *state = GateState::Holds;
+            self.arrived.notify_one();
+            drop(
+                self.opened
+                    .wait_while(state, |state| *state == GateState::Holds),
+            );
+        }
+        Ok(host())
+    }
+}
+
+/// Opens its gate when it goes away, also when the test fails. Else the end of the
+/// tokio runtime waits for the thread of the held load, and the failed test never
+/// ends.
+struct HeldGate(&'static Gate);
+
+impl Drop for HeldGate {
+    fn drop(&mut self) {
+        self.0.set(GateState::Open);
+    }
+}
+
 impl Window {
+    /// Runs the tasks of the app until `gate` holds a load.
+    async fn holds_a_load(&mut self, gate: &Gate) {
+        self.until(gate.arrived.notified(), PLUGIN_WORK_LIMIT)
+            .await
+            .expect("a load that asks for the host");
+    }
+
     /// Runs the tasks of the app until the load of the plugins ends.
     pub(super) async fn plugins_loaded(&mut self) {
         self.gone(LOADING).await;

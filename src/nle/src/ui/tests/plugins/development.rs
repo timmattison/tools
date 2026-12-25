@@ -1,10 +1,6 @@
 //! Tests of the hot reload of the development folders. Each test changes the files
 //! of a plugin, and the watch of the editor finds the change.
 
-use std::sync::{Condvar, LazyLock};
-
-use tokio::sync::Notify;
-
 use super::*;
 use crate::plugins::development::FolderWatch;
 use crate::plugins::fixtures::{component_of, edit_manifest, manifest_of, EVENT_FORM};
@@ -264,35 +260,18 @@ async fn new_limits_end_an_old_version_and_not_the_watch() {
     window.reloads_until(&row("time-dilation", "0.1.0")).await;
 }
 
-/// The gate of `gated_host`: true when it is open.
-static GATE: (Mutex<bool>, Condvar) = (Mutex::new(false), Condvar::new());
-/// The notice that a load waits at the gate.
-static AT_THE_GATE: LazyLock<Notify> = LazyLock::new(Notify::new);
-
-/// The host of the tests, after the open of the gate. Only one test uses the gate.
-fn gated_host() -> Result<&'static nle_plugins::Host, &'static nle_plugins::HostError> {
-    AT_THE_GATE.notify_one();
-    let (open, opened) = &GATE;
-    let mut open = open.lock().expect("the gate");
-    while !*open {
-        open = opened.wait(open).expect("the gate");
-    }
-    Ok(host())
-}
-
 /// The load read the files before the change, thus only a look after the load finds
 /// the change.
 #[tokio::test]
 async fn a_change_during_a_load_applies_after_the_load() {
+    static GATE: Gate = Gate::new();
+    let held = GATE.hold_next();
     let home = Home::with_plugin();
     let folder = home.development("plugin");
-    let store = PluginStore::new(Some(home.plugins()), None, gated_host)
+    let store = PluginStore::new(Some(home.plugins()), None, || GATE.host())
         .with_development(vec![folder.clone()]);
     let mut window = Window::open(&Fakes::new().plugins(store));
-    window
-        .until(AT_THE_GATE.notified(), PLUGIN_WORK_LIMIT)
-        .await
-        .expect("a load that asks for the host");
+    window.holds_a_load(&GATE).await;
 
     // This watch is like the one of the editor, thus the editor knows the change
     // too before the gate opens.
@@ -303,9 +282,7 @@ async fn a_change_during_a_load_applies_after_the_load() {
         .until(watch.changed(), PLUGIN_WORK_LIMIT)
         .await
         .expect("a change");
-    let (open, opened) = &GATE;
-    *open.lock().expect("the gate") = true;
-    opened.notify_all();
+    drop(held);
 
     window.plugins_loaded().await;
     window.reloads_until(&row(NAME, "0.2.0")).await;
