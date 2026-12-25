@@ -15,7 +15,7 @@ use termvideo::annotation as video_annotation;
 use super::*;
 use crate::annotation::{
     Annotation, AnnotationContent, AnnotationPosition, AnnotationShape, AnnotationStyle,
-    AnnotationText, AnnotationTransition, HexColor,
+    AnnotationText, AnnotationTransition, HexColor, Highlight,
 };
 use crate::commands::tests::block_on;
 use crate::commands::Machine;
@@ -270,6 +270,20 @@ fn a_video_has_each_part_of_the_recording_and_each_setting() {
             AnnotationTransition::Instant,
             0.5,
         ),
+        // A video draws no highlight, thus the expected frames do not hold it.
+        Annotation {
+            start: 0.0,
+            duration: 1.0,
+            content: AnnotationContent {
+                shape: AnnotationShape::Highlight {
+                    highlight: Highlight::Rows {
+                        first_row: 0,
+                        last_row: 0,
+                    },
+                },
+                transition: AnnotationTransition::Instant,
+            },
+        },
     ];
 
     let video_style = |scale| video_annotation::AnnotationStyle {

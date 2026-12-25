@@ -5,7 +5,8 @@ use std::time::Duration;
 use crossterm::event::KeyCode;
 use termstate::{Cell, ColorSource, TerminalState, TerminalTheme};
 use termvideo::annotation::{
-    Annotation, AnnotationPosition, AnnotationStyle, AnnotationTransition, TextAnnotation,
+    Annotation, AnnotationPosition, AnnotationStyle, AnnotationTransition, Highlight,
+    HighlightAnnotation, TextAnnotation,
 };
 use termvideo::{Event, EventType};
 
@@ -61,6 +62,24 @@ fn press(player: &mut Player, code: KeyCode) {
 fn raw_player(is_paused: bool) -> Player {
     let events = vec![output(0.0, "a"), output(2.0, "b"), output(9.0, "c")];
     Player::new(recording(events), 1.0, is_paused, EXACT_VIEWER).expect("a player")
+}
+
+/// Decision D-863-1: `beta play` does not draw a highlight. Thus a recording
+/// that has only highlights needs no emulator, and the player writes its bytes.
+#[test]
+fn a_recording_with_only_highlights_plays_its_raw_bytes() {
+    let mut recording = recording(vec![output(0.0, "\u{1b}[31ma")]);
+    recording.annotations = vec![Annotation::Highlight(HighlightAnnotation {
+        start: 0.0,
+        duration: 5.0,
+        highlight: Highlight::Rows {
+            first_row: 0,
+            last_row: 1,
+        },
+        transition: AnnotationTransition::Instant,
+    })];
+    let mut player = Player::new(recording, 1.0, false, EXACT_VIEWER).expect("a player");
+    assert_eq!(drawn(&mut player), "\u{1b}[31ma");
 }
 
 #[test]

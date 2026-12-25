@@ -87,6 +87,30 @@ fn a_frame_outside_the_time_of_each_annotation_does_not_change() {
     assert_eq!(same, [true, false, false, true]);
 }
 
+/// Decision D-863-1: only the web export draws a highlight.
+#[test]
+fn a_video_does_not_draw_a_highlight_and_draws_the_text_beside_it() {
+    let highlight = |region: Value| {
+        json!({
+            "start": 0.0, "duration": 4.0, "highlight": region,
+            "transition": {"kind": "instant"},
+        })
+    };
+    let text = note(1.0, 2.0, "Hi", &overlay(2, 5));
+    let highlights = [
+        highlight(json!({"kind": "rows", "first_row": 1, "last_row": 2})),
+        highlight(json!({
+            "kind": "box", "first_row": 0, "last_row": 0, "first_column": 0, "last_column": 3,
+            "color": "#ff5555",
+        })),
+        highlight(json!({
+            "kind": "arrow", "row": 0, "column": 4, "direction": "left", "color": "#ffd75f",
+        })),
+        text.clone(),
+    ];
+    assert!(frames_of(&recording(&highlights)) == frames_of(&recording(&[text])));
+}
+
 /// `annotation` with a fade of `seconds` at each end.
 fn with_fade(mut annotation: Value, seconds: f64) -> Value {
     annotation["transition"] = json!({"kind": "fade", "seconds": seconds});
