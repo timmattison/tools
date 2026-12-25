@@ -891,8 +891,9 @@ duration:
   times the size of the terminal text.
 - **Arrow pointer** is a yellow arrow that points left at row 1 and column 2.
 
-Each preset fades over 0.25 s. The first two keep the text of the form. An arrow
-has no text, thus the third one removes it.
+Each preset fades over 0.25 s, and it keeps the text of the form. An arrow has
+no text. Thus the form hides the text, and an annotation that you add or save as
+an arrow does not hold it.
 
 The list shows the annotations in the order of their start, with the place of
 each one. A highlight shows its kind in the list. An annotation that starts at the end of the timeline or later gets the

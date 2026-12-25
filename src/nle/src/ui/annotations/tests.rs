@@ -8,7 +8,9 @@ use std::sync::{Arc, Once};
 use dioxus::prelude::*;
 use dioxus_core::{ElementId, Mutation};
 
-use super::{rows_of, AnnotationsPanel, Document, Form, PositionChoice, TransitionChoice};
+use super::{
+    rows_of, AnnotationsPanel, Document, Form, KindChoice, PositionChoice, TransitionChoice,
+};
 use crate::annotation::{
     AnnotationContent, AnnotationId, AnnotationMarker, AnnotationPosition, AnnotationPreset,
     AnnotationShape, AnnotationTransition, ArrowDirection, HexColor, Highlight,
@@ -142,10 +144,18 @@ fn a_preset_sets_its_look_and_keeps_the_start_the_duration_and_the_text() {
     assert_eq!(form.fade, "0.25");
     // A band has no row and no column, so those fields keep their text.
     assert_eq!((form.row.as_str(), form.column.as_str()), ("1", "2"));
-    assert_eq!(form.start, "1:05");
-    assert_eq!(form.duration, "7");
-    assert_eq!(form.text, "  Hello\nthere  ");
-    assert_eq!(form.target, Some(marker));
+    assert_eq!(form.kind, KindChoice::Text);
+    let kept = |form: &Form| {
+        assert_eq!(form.start, "1:05");
+        assert_eq!(form.duration, "7");
+        assert_eq!(form.text, "  Hello\nthere  ");
+        assert_eq!(form.target, Some(marker.clone()));
+    };
+    kept(&form);
+    // An arrow has no text, but the form keeps it for a change back to a text.
+    form.apply_preset(AnnotationPreset::ArrowPointer);
+    assert_eq!(form.kind, KindChoice::Arrow);
+    kept(&form);
 }
 
 #[test]
