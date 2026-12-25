@@ -1,4 +1,5 @@
-//! The screen of a recording that has annotations.
+//! The screen of a recording that shows a text annotation. In this module, an
+//! annotation is a text annotation, because the player does not draw a highlight.
 //!
 //! The player does not write the recorded bytes of such a recording. It feeds
 //! them to the emulator of `termstate`, puts the annotations over the cells of

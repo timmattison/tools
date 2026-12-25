@@ -156,16 +156,19 @@ chapter that starts less than 1 ms before the next one or before the end, and
 the export says how many chapters it skipped. A GIF has no chapters, and the
 export says so.
 
-A recording can also hold annotations: text that the HTML player, an MP4, and a
-GIF show over or beside the terminal for a time. An annotation above or below
-the terminal goes into a band. Each band keeps the height of its tallest
-annotation, thus the page does not move when an annotation appears, and the
-frame size of a video stays the same. An overlay annotation goes over the
-terminal, with the top-left corner of its box on a cell. A fade annotation
-fades in after its start and fades out before its end. Each fade lasts at most
-half the duration of the annotation, thus each annotation reaches full
-opacity. A long text wraps at the right edge of the terminal, between two words
-or after a hyphen in a word. `beta play` shows annotations too, by the rules of
+A recording can also hold annotations. Each annotation is a text or a highlight,
+and it shows for a time. Only the HTML player shows a highlight, by the rules of
+[Highlights in the HTML player](#highlights-in-the-html-player).
+
+The HTML player, an MP4, and a GIF show a text annotation over or beside the
+terminal. A text above or below the terminal goes into a band. Each band keeps
+the height of its tallest text, thus the page does not move when a text appears,
+and the frame size of a video stays the same. An overlay text goes over the
+terminal, with the top-left corner of its box on a cell. A fade text fades in
+after its start and fades out before its end. Each fade lasts at most half the
+duration of the text, thus each text reaches full opacity. A long text wraps at
+the right edge of the terminal, between two words or after a hyphen in a word.
+`beta play` shows the text annotations too, by the rules of
 [Annotations in `beta play`](#annotations-in-beta-play).
 
 The HTML player keeps its time running after the last event until the last
@@ -264,8 +267,10 @@ stays on while a program writes.
 
 ### Annotations in `beta play`
 
-`beta play` draws each annotation in the cells of your terminal, on top of the
-screen of the recording. When the annotation ends, the cells under it come back.
+`beta play` draws each text annotation in the cells of your terminal, on top of
+the screen of the recording. When the annotation ends, the cells under it come
+back. In this section, an annotation is a text annotation, because `beta play`
+does not draw a highlight.
 
 - **Overlay**: the box starts at the row and the column of the annotation. A
   cell outside the recording becomes the last column or the last row.
@@ -289,13 +294,14 @@ The annotations stay correct after a pause, a seek, a change of speed, and a
 change of the size of your terminal. The playback continues after the last event
 until the last annotation ends, but not after the `duration` of the recording.
 
-For a recording that shows an annotation, `beta play` runs the output through
+For a recording that shows a text annotation, `beta play` runs the output through
 the terminal emulator of the video export, and it draws the cells of that
 emulator. Thus a sequence that is not in the cells, for example a window title
 or a hyperlink, does not get to your terminal. If your terminal is smaller than
 the recording, it shows only the top-left part, and `beta play` says so before
 the start. Such a recording can have at most 1,000,000 cells. For each other
-recording, `beta play` writes the recorded bytes directly.
+recording, also one that has only highlights, `beta play` writes the recorded
+bytes directly.
 
 The emulator does not do all that a real terminal does. Thus one annotation can
 change how the recording looks, and a video has the same limits. For example:
