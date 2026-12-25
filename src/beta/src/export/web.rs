@@ -1311,6 +1311,64 @@ console.log(JSON.stringify({
         }
     }
 
+    /// A recording with the `highlights`, a JSON list, as its annotations.
+    fn recording_with_highlights(highlights: &str) -> Recording {
+        let mut recording = recording(Vec::new());
+        recording.annotations = serde_json::from_str(highlights).expect("the JSON parses");
+        recording
+    }
+
+    /// Print the class and the style of each element over the terminal.
+    const OVERLAY_EPILOGUE: &str = r#"
+const [overlay] = document.getElementById('terminal').children;
+for (const { className, style } of overlay ? overlay.children : []) {
+    console.log(JSON.stringify({ className, ...style }));
+}
+"#;
+
+    /// The class and the style of each element that the page of `recording`
+    /// puts over the terminal.
+    fn overlay_elements(recording: &Recording) -> Vec<serde_json::Value> {
+        run_node(recording, OVERLAY_EPILOGUE)
+            .iter()
+            .map(|line| serde_json::from_str(line).expect("json line"))
+            .collect()
+    }
+
+    #[test]
+    fn the_player_draws_each_highlight_over_its_region_under_node() {
+        let elements = overlay_elements(&recording_with_highlights(HIGHLIGHTS_JSON));
+        // The cell is 10 by 20 pixels, and the screen is 800 by 480 pixels.
+        let hidden = serde_json::json!({"opacity": "0", "visibility": "hidden"});
+        let mut expected = [
+            // Rows 5 to 10 are from 100 px to 220 px.
+            serde_json::json!({
+                "className": "highlight highlight-rows",
+                "left": "0px", "top": "0px", "width": "800px", "height": "480px",
+                "background": "linear-gradient(rgba(0, 0, 0, 0.6) 100px, transparent 100px, \
+                               transparent 220px, rgba(0, 0, 0, 0.6) 220px)",
+            }),
+            // The border of 2 px is around rows 2 to 6 and columns 4 to 30.
+            serde_json::json!({
+                "className": "highlight highlight-box",
+                "left": "38px", "top": "38px", "width": "274px", "height": "104px",
+                "border": "2px solid #ff5555",
+            }),
+            // The tip is on the middle of the right edge of row 3, column 12.
+            // The turn around the tip puts the arrow to the right of the cell.
+            serde_json::json!({
+                "className": "highlight highlight-arrow",
+                "left": "70px", "top": "60px", "width": "60px", "height": "20px",
+                "backgroundColor": "#ffd75f", "transform": "rotate(180deg)",
+            }),
+        ];
+        for value in &mut expected {
+            let keys = hidden.as_object().expect("an object").clone();
+            value.as_object_mut().expect("an object").extend(keys);
+        }
+        assert_eq!(elements, expected);
+    }
+
     #[test]
     fn a_fade_longer_than_half_the_annotation_reaches_full_opacity_under_node() {
         let mut recording = recording_with_annotations();
