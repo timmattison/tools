@@ -211,6 +211,8 @@ async fn two_development_folders_with_one_name_show_a_reason_that_names_both() {
         // The two rows and the two reasons hold each path.
         let path = home.development(folder).display().to_string();
         assert!(page.matches(&format!("`{path}`")).count() == 2, "{page}");
+        // Two folders can have the same last name, thus the row shows the path.
+        assert!(page.contains(&format!("{FOLDER}{path}</p>")), "{page}");
     }
     edit_manifest(&home.development("second"), |manifest| {
         manifest["name"] = NAME.into();
