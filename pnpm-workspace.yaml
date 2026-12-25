@@ -1,0 +1,13 @@
+# The settings of pnpm for the root package. src/msgs/frontend has its own file.
+
+# The engine of `ccviz skyline` (issue #986). Tim approved this version on
+# 2026-12-24, before it was 7 days old. The newest version that was 7 days old,
+# 0.4.7, has no `assert`, and the script of `ccviz skyline` needs it.
+minimumReleaseAgeExclude:
+  - sculta-3d@0.5.0
+
+# The package holds skills for coding agents. This repository needs only the
+# command `sculta`.
+permissions:
+  sculta-3d:
+    skills: false

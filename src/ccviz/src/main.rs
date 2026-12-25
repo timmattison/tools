@@ -9,7 +9,9 @@ use std::fmt::Display;
 use std::process::ExitCode;
 
 use ccviz::replay::ReplayArgs;
+use ccviz::skyline::SkylineArgs;
 use ccviz::stream::StreamArgs;
+use chrono::Local;
 use clap::error::ErrorKind;
 use clap::{Args, Command, Parser, Subcommand};
 
@@ -17,6 +19,8 @@ use clap::{Args, Command, Parser, Subcommand};
 const STREAM_COMMAND: &str = "ccviz stream";
 /// The subcommand of [`View::Replay`], as its usage line names it.
 const REPLAY_COMMAND: &str = "ccviz replay";
+/// The subcommand of [`View::Skyline`], as its usage line names it.
+const SKYLINE_COMMAND: &str = "ccviz skyline";
 
 /// Draws pictures of the work in the Claude Code transcripts
 #[derive(Parser)]
@@ -43,6 +47,13 @@ enum View {
     /// outside the project, but not their directories. It never holds the text
     /// of a session.
     Replay(ReplayArgs),
+    /// Makes a 3D model of the activity of one year, with one column for each day
+    ///
+    /// The subcommand writes a script for Sculta <https://github.com/wrong-nebula/sculta>
+    /// and starts the command `sculta`, which makes the model and an image of it.
+    /// The model holds the totals of the days, the year, and the text `Claude Code`.
+    /// It never holds the name of a project, a path, or the text of a session.
+    Skyline(SkylineArgs),
 }
 
 fn main() -> ExitCode {
@@ -54,6 +65,10 @@ fn main() -> ExitCode {
         View::Replay(args) => match args.range() {
             Ok(range) => args.run(range).map_err(|error| error.to_string()),
             Err(error) => usage_error::<ReplayArgs>(REPLAY_COMMAND, error),
+        },
+        View::Skyline(args) => match args.job(Local::now().date_naive()) {
+            Ok(job) => args.run(&job).map_err(|error| error.to_string()),
+            Err(error) => usage_error::<SkylineArgs>(SKYLINE_COMMAND, error),
         },
     };
     match result {

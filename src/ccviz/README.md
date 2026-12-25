@@ -3,12 +3,13 @@
 Draws pictures of the work in the Claude Code transcripts.
 
 Claude Code keeps each session as a JSONL file below `~/.claude/projects`. `ccviz` reads all of these
-files, also the files of the subagents, and writes one HTML page. Each picture is a subcommand.
+files, also the files of the subagents, and draws a picture of them. Each picture is a subcommand.
 
 ```bash
 cargo install --git https://github.com/timmattison/tools ccviz
 ccviz stream    # the activity of all projects over time
 ccviz replay    # the sessions of this repository, as they move through its files
+ccviz skyline   # a 3D model of the activity of one year
 ```
 
 ## ccviz stream
@@ -143,6 +144,80 @@ The page also shows the local date and time of what is on the screen.
   and the first 8 characters of each session ID. It never holds the text of a prompt, of an answer, or
   of a file. It holds only the name of a file outside the project, and never its directory.
 
+## ccviz skyline
+
+`ccviz skyline` makes a 3D model of one year, with one column for each day. The height of a column shows
+the activity of that day, for all projects together. You can look at the model in a 3D viewer, and you can
+print it on a 3D printer.
+
+```bash
+ccviz skyline                                   # this year: ccviz-skyline.glb and ccviz-skyline.png
+ccviz skyline --year 2025 --measure tokens      # the tokens of a different year
+ccviz skyline -o year.stl -o year.3mf           # two files for a slicer
+ccviz skyline --script-only                     # only the script: ccviz-skyline.sculta
+```
+
+The command prints the path of each file on standard output.
+
+### Install Sculta
+
+[Sculta](https://github.com/wrong-nebula/sculta) makes the model. `ccviz` writes a script in the language
+of Sculta, and it starts the command `sculta`. Install the version that the script is written for:
+
+```bash
+npm install --global sculta-3d@0.5.0
+```
+
+The package needs Node.js 18 or later, and it needs no GPU. `--script-only` does not need it.
+
+**The license.** Sculta has the license GPL-3.0, and `ccviz` has the license MIT. `ccviz` starts `sculta`
+as a separate program. It holds no code of Sculta, and it has no crate dependency on Sculta.
+
+### The options of skyline
+
+| Option | Default | Effect |
+| --- | --- | --- |
+| `--year <YYYY>` | the current year | The year of the model, in the local time zone. |
+| `--measure <messages\|tokens>` | `messages` | What the height counts. It has the same meaning as in [`ccviz stream`](#what-counts). |
+| `--scale <sqrt\|linear>` | `sqrt` | How a value becomes a height. With `sqrt`, a small day stays visible beside a large one. With `linear`, the height is in proportion to the value. |
+| `--projects-dir <DIR>` | `~/.claude/projects` | The directory that holds the transcripts. |
+| `-o`, `--output <FILE>` | `ccviz-skyline.glb` and `ccviz-skyline.png` | A file to write. Give the option one time for each file. The extension selects the format. The defaults are in the current directory. The command replaces a file that exists. |
+| `--script-only` | off | Writes only the script, and does not start `sculta`. The default file is `ccviz-skyline.sculta`, and only one `-o` is possible. |
+| `--sculta <PATH>` | `sculta` | The command: a path, or a name on `PATH`. |
+
+The path of a model or of an image cannot hold a comma, because `sculta` reads a comma as the end of a path.
+It also cannot end with white space, because `sculta` removes that white space.
+
+### The model
+
+- **The grid.** A week is one step from the left to the right, and it starts on a Monday. Monday is at the
+  back, and Sunday is at the front. A year has 53 or 54 weeks, because its first and its last week can hold
+  less than 7 days.
+- **The heights.** The largest day of the year has a height of 30 mm. A day with no activity has no column.
+  Each other day has a height of at least 0.2 mm, so that a printer can make it.
+- **The colors.** The color of a column is in proportion to its height, from a light blue to a dark blue. An
+  STL file holds no color.
+- **The base.** It is 160 mm long, 28.4 mm deep, and 10 mm high. Its front has the raised text
+  `Claude Code` and the year. The font of Sculta has only capital letters.
+- **The check.** The last lines of the script make sure that the model is one connected solid that stands on
+  the ground. If it is not, `sculta` writes no file, and the run stops.
+- **Privacy.** The script and the model hold the height of each day, the year, and the text `Claude Code`.
+  They never hold the name of a project, a path, or the text of a session.
+
+### Open or print the result
+
+- **`.glb`**: open it in a glTF viewer, or import it into Blender (File > Import > glTF 2.0).
+- **`.png`**: an image with four views of the model. For one large view, start `sculta` with the script:
+
+  ```bash
+  ccviz skyline --script-only
+  sculta render --view iso --size 1600 --out large.png ccviz-skyline.sculta
+  ```
+
+- **`.stl` or `.3mf`**: open it in the slicer of your 3D printer. The unit is the millimeter. An STL file
+  does not name its unit, thus select millimeters if the slicer asks. Put the base flat on the bed, which
+  must have room for 160 mm.
+
 ## When something is wrong
 
 A file or a line that `ccviz` cannot read never stops a run. The closing line on standard error gives
@@ -157,10 +232,14 @@ time.
 
 These cases stop the run with status 1 and a message that gives the next step:
 
-- a projects directory that does not exist, and a page that cannot be written
+- a projects directory that does not exist, and a page or a script that cannot be written
 - `ccviz stream`: a range that holds no entry, and a range of more than 10,000 buckets
 - `ccviz replay`: a project with no event in the range, and no `--project` in a directory that is in no
   git repository
+- `ccviz skyline`: a year with no entry, or with no token for `--measure tokens`, a `sculta` that cannot be
+  started, and a `sculta` that fails. When `sculta` fails, the message shows the first 10 lines of its error.
+  It also gives the path of the script, which stays in the temporary directory, and the command that you can
+  run again
 
 A usage error has status 2.
 

@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use clap::ValueEnum;
 
 use crate::page::{self, PageError};
-use crate::source::{self, DateRange, EmptyRange, SourceArgs, SourceError, WriteError};
+use crate::source::{self, DateRange, EmptyRange, RangeArgs, SourceArgs, SourceError, WriteError};
 use crate::table::{aggregate, AggregateError, Bucket, Layers, Measure, Query};
 
 /// The options of `ccviz stream`.
@@ -27,6 +27,9 @@ pub struct StreamArgs {
     /// The width of one bucket, in the local time zone
     #[arg(long, value_enum, default_value_t = Bucket::Day)]
     bucket: Bucket,
+
+    #[command(flatten)]
+    days: RangeArgs,
 
     #[command(flatten)]
     source: SourceArgs,
@@ -131,7 +134,7 @@ impl StreamArgs {
             (LayerKind::Tool, Measure::Messages) => Layers::Tools,
             (LayerKind::Tool, Measure::Tokens) => return Err(UsageError::TokensOfTools),
         };
-        let DateRange { since, until } = self.source.range()?;
+        let DateRange { since, until } = self.days.range()?;
         Ok(Query {
             layers,
             bucket: self.bucket,
@@ -166,7 +169,7 @@ impl StreamArgs {
                 },
             })?;
         let page = page::render(&table, query)?;
-        source::write_page(&self.output, page)?;
+        source::write_file(&self.output, page)?;
         Ok(())
     }
 }

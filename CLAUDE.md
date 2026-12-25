@@ -305,6 +305,8 @@ full path, `shellquote::shell_quote(...)`, where the call site sits behind a
 - `aws2env` - the value of each credential it prints, when the value needs
   quotes. A value that holds only letters, digits, `_`, `-`, `.` and `/`
   prints bare, because a person reads that output before they paste it
+- `ccviz` - the command line of `sculta` that `ccviz skyline` prints when
+  `sculta` fails
 - `chf` - the session id in the shell script it runs, and in the command it
   prints for a person to paste
 - `crap` - the paths that the tests of the shell function put into the fake
@@ -1247,10 +1249,10 @@ file.
 
 ### Crates Currently Using testwait
 
-`beta`, `bibibi`, `chf`, `cwt`, `drun`, `faulte`, `gitscratch`, `glance`, `gsw`,
-`httpfile`, `ic`, `krt`, `lg`, `msgs`, `nle`, `op-cache`, `popstop`, `prgz`,
-`repo-guards`, `sirn`, `stopsignals`, `subito`, `swt`, `termvideo`,
-`thermal-watch`, `wb`, `wdid`, `wn`.
+`beta`, `bibibi`, `ccviz`, `chf`, `cwt`, `drun`, `faulte`, `gitscratch`,
+`glance`, `gsw`, `httpfile`, `ic`, `krt`, `lg`, `msgs`, `nle`, `op-cache`,
+`popstop`, `prgz`, `repo-guards`, `sirn`, `stopsignals`, `subito`, `swt`,
+`termvideo`, `thermal-watch`, `wb`, `wdid`, `wn`.
 
 `repo-guards` reads the value of `testwait::EVENT_BOUND` for the guard. Each other
 crate takes `testwait` as a dev-dependency.
@@ -1917,12 +1919,15 @@ Each job of the Rust checks does these steps:
 2. Install Node.js, at the version that `NODE_VERSION` in the workflow names.
    The tests of `nle` run TypeScript under the real `node`, which needs
    Node.js 22.18 or later.
-3. Install the toolchain, the components, and the target `wasm32-wasip2` that
+3. Install `pnpm`, and then the packages of the root `package.json`. A test of
+   `ccviz` starts `node_modules/.bin/sculta`, at the version that `package.json`
+   pins.
+4. Install the toolchain, the components, and the target `wasm32-wasip2` that
    `rust-toolchain.toml` names. The tests of `nle` build plugins for that target.
-4. Install `cargo-machete` and `cargo-audit`.
-5. Restore the Cargo cache. Only a run on `main` saves a cache, and a pull
+5. Install `cargo-machete` and `cargo-audit`.
+6. Restore the Cargo cache. Only a run on `main` saves a cache, and a pull
    request reads that cache.
-6. Run `scripts/rust-checks.sh`.
+7. Run `scripts/rust-checks.sh`.
 
 The job of the plugin checks does these steps:
 
@@ -1950,6 +1955,10 @@ Linux runner is small.
 - If a crate or a test needs a system library or a tool on Linux, add its
   package to the `apt-get install` step. The tests of `crap` need `zsh`, for
   example.
+- If a test needs a command of an npm package, pin that package in the root
+  `package.json`, and start the command from `node_modules/.bin`. Then each
+  worktree needs one `pnpm install` before `cargo test`. The tests of `ccviz`
+  need `sculta`, for example.
 - Pin each third-party action to a full commit SHA, and write its release tag
   in a comment. A tag can move, but a commit SHA cannot.
 - Run `actionlint .github/workflows/ci.yml` after each change to the workflow.

@@ -7,10 +7,13 @@
 #![warn(clippy::indexing_slicing)]
 
 mod replay;
+mod sculta;
+mod skyline;
 
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+use std::time::Duration;
 
 use ccviz::table::{REST_NAME, REST_NAME_BESIDE_OTHER};
 
@@ -95,8 +98,15 @@ impl Fixture {
     }
 }
 
+/// Runs `command`, and fails when it does not end.
 fn run(command: &mut Command) -> Output {
-    command.output().expect("ccviz starts")
+    run_within(command, testwait::EVENT_BOUND)
+}
+
+/// Runs `command`, and fails when it does not end in `limit`.
+fn run_within(command: &mut Command, limit: Duration) -> Output {
+    let output = runlimit::run_with_limit(command, limit);
+    output.unwrap_or_else(|failure| panic!("{command:?}: {failure:?}"))
 }
 
 fn stdout(output: &Output) -> String {
