@@ -147,12 +147,12 @@ fn peak(layer: &Layer) -> usize {
         .unwrap_or(0)
 }
 
-/// A value of the table as a float.
+/// A value of a picture as a float.
 #[expect(
     clippy::cast_precision_loss,
-    reason = "a value above 2^53 loses its last digits, and no screen can show them"
+    reason = "a value above 2^53 loses its last digits, and no picture can show them"
 )]
-fn float(value: u64) -> f64 {
+pub(crate) fn float(value: u64) -> f64 {
     value as f64
 }
 

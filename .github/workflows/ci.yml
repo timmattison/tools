@@ -85,6 +85,17 @@ jobs:
         with:
           node-version: ${{ env.NODE_VERSION }}
 
+      - name: Install the packages of the root package.json
+        # A test of ccviz gives its script to the real `sculta` command, and it
+        # starts node_modules/.bin/sculta. package.json pins that version. The
+        # scripts do not run, because CI needs no git hooks.
+        env:
+          PNPM_VERSION: "12.25.1"
+        run: |
+          npm install --global --no-fund --no-audit "pnpm@${PNPM_VERSION}"
+          pnpm install --frozen-lockfile --ignore-scripts
+          ./node_modules/.bin/sculta --version
+
       - name: Install the pinned Rust toolchain
         # With no argument, rustup installs the toolchain, the components, and
         # the target that rust-toolchain.toml names.
