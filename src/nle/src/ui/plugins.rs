@@ -9,9 +9,10 @@
 //! install load the plugins again. After each load, the editor of the open
 //! document gets the new filters and the new renderers.
 //!
-//! A change of the files of a development folder loads only the plugin of that
-//! folder. The old plugins stay during that load, and also after it when the new
-//! files do not load.
+//! A change of the files of a development folder loads the plugin of that folder,
+//! and each development plugin whose last load failed for a cause that is not in
+//! its files. The old plugins stay during that load, and also after it when the
+//! new files do not load.
 
 use std::path::Path;
 use std::slice;

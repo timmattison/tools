@@ -1307,7 +1307,9 @@ installed plugins.
 - **A change of the manifest or of the component loads the plugin again.** The
   editor waits until the files are quiet for 200 ms, but not more than 2 s. Then it
   renders the project with the new version, and the forms show the new options.
-  The other plugins and their logs stay.
+  The other plugins and their logs stay. There is one exception. If the last load
+  of a development plugin failed for a cause that is not in its files, for example
+  a time limit, the editor loads that plugin again too.
 - **A change that breaks the plugin keeps the last version that loaded.** The
   **Plugins** section shows the reason at the plugin. The next change that loads
   removes the reason.
