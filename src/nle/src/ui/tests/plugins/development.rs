@@ -350,14 +350,16 @@ async fn the_filter_form_takes_the_new_options_and_the_new_limits_of_a_plugin() 
     window.plugins_loaded().await;
     let page = window.html();
     assert!(page.contains("Grid step (seconds)"), "{page}");
+    assert!(page.contains("min=\"0.01\""), "{page}");
+    let widgets = window.listeners["input"].len();
 
     edit_manifest(&folder, |manifest| {
         manifest["options"]["seconds"]["label"] = "Step".into();
-        manifest["options"]["seconds"]["max"] = 7.5.into();
+        manifest["options"]["seconds"]["min"] = 0.05.into();
     });
-    window.reloads_until("max=\"7.5\"").await;
-    // A widget that stays keeps a value that the webview changed for its old
-    // limits.
-    assert_eq!(window.newest_listeners_of("input").len(), 1);
+    window.reloads_until("min=\"0.05\"").await;
     assert!(!window.html().contains("Grid step (seconds)"));
+    // A widget that stays keeps a value that the webview changed for its old
+    // limits, thus the option has a new widget.
+    assert_eq!(window.listeners["input"].len(), widgets + 1);
 }
