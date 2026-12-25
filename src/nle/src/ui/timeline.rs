@@ -15,6 +15,8 @@
 //! held (Option on macOS) reorders the clips of the track instead: an
 //! insertion mark shows the new place, and the release gives one edit. A drag
 //! of a trim handle at an edge of the block trims the clip, also with one edit
+//! at the release. A drag of the bar of an annotation moves the annotation, and
+//! a drag of the right edge of the bar changes its duration, each with one edit
 //! at the release. Cut cuts each clip under the playhead, with one edit. While
 //! the pause tool is on, a click adds a pause at its time, with one edit. The
 //! layout math and the rules of the drag are in
@@ -30,20 +32,21 @@ use dioxus::html::input_data::MouseButton;
 use dioxus::html::{Key, Modifiers};
 use dioxus::prelude::*;
 
-use super::annotations::label_of;
+use super::annotations::{bar_label_of, FAILED_PREFIX as ANNOTATION_FAILED_PREFIX};
+use super::chapters::edit_document as edit_document_unrendered;
 use super::clips::MOVE_FAILED_PREFIX;
 use super::pauses::{PauseTool, ADD_PAUSE_FAILED_PREFIX};
 use super::preview::{RenderedState, Transport};
 use super::{edit_document, Document, UNTITLED};
-use crate::annotation::AnnotationMarker;
+use crate::annotation::{AnnotationId, AnnotationMarker};
 use crate::editor::Edit;
 use crate::format::{format_clock, format_duration};
 use crate::timeline::{
     clip_at, density_path, has_handles, key_action, pause_marks, redaction_marks, ruler_ticks,
-    size_marks, tile_width, visible_tiles, wheel_action, ClipDrag, ClipEvents, DragKind,
-    EventCache, Extent, Frame, Grip, KeyAction, PauseMark, Point, RedactionMark, RegionDrag,
-    Selected, Selection, SizeMark, TimelineKey, View, Wheel, WheelAction, WheelUnit, HANDLE_WIDTH,
-    TILE_WIDTH, TRACK_HEIGHT, ZOOM_STEP,
+    size_marks, tile_width, visible_tiles, wheel_action, AnnotationDrag, BarEnds, ClipDrag,
+    ClipEvents, Drag, DragKind, EventCache, Extent, Frame, Grip, KeyAction, PauseMark, Point,
+    RedactionMark, RegionDrag, Selected, Selection, SizeMark, Span, Target, TimelineKey, View,
+    Wheel, WheelAction, WheelUnit, HANDLE_WIDTH, TILE_WIDTH, TRACK_HEIGHT, ZOOM_STEP,
 };
 use crate::types::{ChapterMarker, Clip, ClipId, EditProject, Seconds};
 
@@ -118,6 +121,16 @@ const END_HANDLE_TITLE: &str = "Drag to trim the end of the clip";
 const DRAGGED_CLIP_CLASS: &str = "timeline-clip timeline-clip-dragged";
 /// The class of the block of a clip during its trim.
 const TRIMMED_CLIP_CLASS: &str = "timeline-clip timeline-clip-trimmed";
+/// The class of the bar of an annotation.
+const BAR_CLASS: &str = "annotation-mark";
+/// The class of the bar of an annotation during its move.
+const DRAGGED_BAR_CLASS: &str = "annotation-mark annotation-mark-dragged";
+/// The class of the bar of an annotation during a drag of its right edge.
+const RESIZED_BAR_CLASS: &str = "annotation-mark annotation-mark-resized";
+/// The class of the handle at the right edge of the bar of an annotation.
+const BAR_HANDLE_CLASS: &str = "annotation-mark-handle";
+/// The text that shows when the pointer is on the handle of a bar.
+const BAR_HANDLE_TITLE: &str = "Drag to change the duration of the annotation";
 /// The class of the insertion mark of a reorder drag.
 const INSERTION_CLASS: &str = "timeline-insertion-mark";
 
@@ -171,6 +184,17 @@ const INSERTION_CLASS: &str = "timeline-insertion-mark";
 /// stop the drag with no edit. Add Track gives one `Edit::AddTrack` to the
 /// engine.
 ///
+/// A press of the primary button on the bar of an annotation starts the drag of
+/// the annotation (`crate::timeline::AnnotationDrag`). It is the drag of a clip
+/// with a different target (`crate::timeline::Drag`), so it has the same
+/// threshold, the same snap, and the same ways to stop. A drag of the body moves
+/// the start of the annotation, and a drag of the handle at the right edge
+/// changes its duration. During the drag, only the bar changes, and the release
+/// gives one `Edit::UpdateAnnotation`, so one undo puts the annotation back. Alt
+/// changes nothing. The edit applies in the same way as an edit of the
+/// annotation panel, also when the project does not render. A refusal of the
+/// engine shows `ANNOTATION_FAILED_PREFIX` in the banner.
+///
 /// Cut gives one `Edit::SplitClip` at the playhead to the engine, thus each
 /// clip under the playhead, on each track, becomes two clips, and one undo
 /// puts them back. With no clip under the playhead
@@ -181,11 +205,12 @@ const INSERTION_CLASS: &str = "timeline-insertion-mark";
 /// the primary button on the area of the ruler and the tracks adds a pause at
 /// the time under the pointer, with one edit (see `PauseTool::place`), and the
 /// tool stays on. The press moves no playhead, selects nothing, and starts no
-/// drag. The press handlers of the block of a clip, of the label of a
-/// redaction over a clip, and of the label of a chapter do no work, so their
-/// press goes on. The rows of the tracks take a press on an empty area of a
-/// track, on a clip, and on the label of a redaction. The view takes a press on
-/// the ruler and on a chapter label. A press on the scrollbar of the tracks
+/// drag. The press handlers of the block of a clip, of the bar of an
+/// annotation, of the label of a redaction over a clip, and of the label of a
+/// chapter do no work, so their press goes on. The rows of the tracks take a
+/// press on an empty area of a track, on a clip, and on the label of a
+/// redaction. The view takes a press on the ruler, on a chapter label, and on
+/// the bar of an annotation. A press on the scrollbar of the tracks
 /// adds no pause. No element covers the tracks, so the wheel scrolls them. The
 /// keys work as before. A pause that does not apply shows
 /// `ADD_PAUSE_FAILED_PREFIX` in the banner. `App` turns the tool off at Escape
@@ -231,9 +256,10 @@ pub(super) fn TimelineView(
     // True from a press that starts a scrub until its release. Only the
     // handlers read it, so a change renders nothing.
     let mut scrubbing = use_signal(|| false);
-    // The press on a clip, and the drag that it starts, from the press until
-    // the release. The blocks of the clips read it for their style.
-    let mut drag = use_signal(|| None::<ClipDrag>);
+    // The press on a clip or on the bar of an annotation, and the drag that it
+    // starts, from the press until the release. The blocks of the clips and
+    // the bars read it for their style.
+    let mut drag = use_signal(|| None::<Drag>);
     // The press on an empty area of a track, and the region that its drag
     // selects, from the press until the release.
     let mut region = use_signal(|| None::<RegionDrag>);
@@ -281,7 +307,7 @@ pub(super) fn TimelineView(
         })
         .collect();
     let events = cache.borrow_mut().events(&project.clips);
-    let rows = track_rows(project, &events, frame, drag());
+    let rows = track_rows(project, &events, frame, drag().and_then(Drag::clip));
     let marks: Vec<MarkRow> = size_marks(project)
         .iter()
         .filter_map(|mark| MarkRow::of(mark, frame))
@@ -291,10 +317,15 @@ pub(super) fn TimelineView(
         .iter()
         .filter_map(|chapter| ChapterRow::of(chapter, frame))
         .collect();
+    let bar_ends = BarEnds::of(project);
+    // The drag of a bar, and the time span that it gives its annotation.
+    let bar_drag = drag()
+        .and_then(Drag::annotation)
+        .and_then(|drag| Some((drag, drag.span(project)?)));
     let annotations: Vec<AnnotationRow> = project
         .annotations
         .iter()
-        .filter_map(|marker| AnnotationRow::of(marker, frame))
+        .filter_map(|marker| AnnotationRow::of(marker, bar_ends, frame, bar_drag))
         .collect();
     let pauses: Vec<PauseRow> = pause_marks(&open.editor)
         .iter()
@@ -327,7 +358,7 @@ pub(super) fn TimelineView(
         y: client.y,
     };
     // The drag `press` after a move of the pointer to `client`.
-    let follow_drag = move |press: ClipDrag, client: ClientPoint| {
+    let follow_drag = move |press: Drag, client: ClientPoint| {
         let playhead = transport.playhead.peek().project().get();
         loaded.peek().as_ref().map_or(press, |open| {
             press.follow(
@@ -363,9 +394,9 @@ pub(super) fn TimelineView(
         }
     };
     // The drop of `done`: its one edit goes to the engine, and the banner
-    // shows the reason of a refusal. A click and a drop at the place of the
-    // press apply nothing.
-    let drop_clip = move |done: ClipDrag| {
+    // shows the reason of a refusal. A click and a drop that changes nothing
+    // apply nothing.
+    let drop_drag = move |done: Drag| {
         let outcome = loaded
             .peek()
             .as_ref()
@@ -373,17 +404,30 @@ pub(super) fn TimelineView(
         let Some(edit) = outcome.transpose() else {
             return;
         };
-        let prefix = match done.grip() {
-            Grip::Body => MOVE_FAILED_PREFIX,
-            Grip::Start | Grip::End => TRIM_FAILED_PREFIX,
+        let (prefix, outcome) = match done {
+            Drag::Clip(clip) => {
+                let prefix = match clip.grip() {
+                    Grip::Body => MOVE_FAILED_PREFIX,
+                    Grip::Start | Grip::End => TRIM_FAILED_PREFIX,
+                };
+                (prefix, edit_document(loaded, |_| edit))
+            }
+            // As the annotation panel does, also for a project that does not
+            // render.
+            Drag::Annotation(_) => {
+                let outcome = edit
+                    .map_err(|failure| failure.to_string())
+                    .and_then(|edit| edit_document_unrendered(loaded, |_| edit));
+                (ANNOTATION_FAILED_PREFIX, outcome)
+            }
         };
-        show_outcome(banner, prefix, edit_document(loaded, |_| edit));
+        show_outcome(banner, prefix, outcome);
     };
-    // The press on the clip `clip`, on its block or on a label over it. A
-    // press on a clip is for the clip, not for the playhead. A press of the
-    // primary button can start a drag. With the pause tool on, the press does
-    // no work here and goes on.
-    let press_clip = move |event: &Event<PointerData>, clip: ClipId| {
+    // The press on `target`: on the block of a clip, on a label over it, or on
+    // the bar of an annotation. The press is for the target, not for the
+    // playhead. A press of the primary button can start a drag. With the pause
+    // tool on, the press does no work here and goes on.
+    let press_target = move |event: &Event<PointerData>, target: Target| {
         if pause_tool.is_on() {
             return;
         }
@@ -400,7 +444,13 @@ pub(super) fn TimelineView(
             DragKind::Move
         };
         let press = loaded.peek().as_ref().and_then(|open| {
-            ClipDrag::press_at(open.editor.project(), clip, pointer, current_frame(), kind)
+            Drag::press_at(
+                open.editor.project(),
+                target,
+                pointer,
+                current_frame(),
+                kind,
+            )
         });
         if press.is_some() {
             let mut drag = drag;
@@ -543,7 +593,7 @@ pub(super) fn TimelineView(
                     // The release of another button leaves the drag.
                     if event.trigger_button() == Some(MouseButton::Primary) {
                         drag.set(None);
-                        drop_clip(follow_drag(press, event.client_coordinates()));
+                        drop_drag(follow_drag(press, event.client_coordinates()));
                     }
                     return;
                 }
@@ -751,7 +801,9 @@ pub(super) fn TimelineView(
                                         class: block.class,
                                         style: "{block.style}",
                                         title: "{block.title}",
-                                        onpointerdown: move |event| press_clip(&event, block.id),
+                                        onpointerdown: move |event| {
+                                            press_target(&event, Target::Clip(block.id));
+                                        },
                                         if block.handles {
                                             div {
                                                 class: START_HANDLE_CLASS,
@@ -807,7 +859,7 @@ pub(super) fn TimelineView(
                                         clip_at(open.editor.project(), 0, x, current_frame())
                                     });
                                     if let Some(clip) = under {
-                                        press_clip(&event, clip);
+                                        press_target(&event, Target::Clip(clip));
                                     }
                                 },
                                 "{row.label}"
@@ -857,14 +909,24 @@ pub(super) fn TimelineView(
             PlayheadLine { transport, frame }
             for row in annotations {
                 div {
-                    key: "{row.key}",
-                    class: "annotation-mark",
+                    key: "{row.id.0}",
+                    class: row.class,
                     style: "left: {row.x}px; width: {row.width}px;",
+                    onpointerdown: move |event| {
+                        press_target(&event, Target::Annotation(row.id));
+                    },
                     span {
                         class: "annotation-mark-label",
                         title: "{row.description}",
                         aria_label: "{row.description}",
                         "{row.label}"
+                    }
+                    if let Some(right) = row.handle {
+                        div {
+                            class: BAR_HANDLE_CLASS,
+                            style: "right: {right}px; width: {HANDLE_WIDTH}px;",
+                            title: BAR_HANDLE_TITLE,
+                        }
                     }
                 }
             }
@@ -1081,7 +1143,7 @@ fn track_rows(
                 .clips
                 .iter()
                 .filter_map(|id| clips.iter().zip(events).find(|(clip, _)| clip.id == *id))
-                .map(|(clip, events)| ClipBlock::of(clip, events.clone(), frame, drag))
+                .map(|(clip, events)| ClipBlock::of(project, clip, events.clone(), frame, drag))
                 .collect(),
             insertion: insertion
                 .filter(|place| place.track == index)
@@ -1091,19 +1153,25 @@ fn track_rows(
 }
 
 impl ClipBlock {
-    /// The block of `clip` with `events` in `frame`. When `drag` moves the
-    /// clip, the block moves by a transform, and when `drag` trims it, the
-    /// block takes its trimmed place and width. Both change only the style of
-    /// the block, and no tile renders again.
-    fn of(clip: &Clip, events: ClipEvents, frame: Frame, drag: Option<ClipDrag>) -> Self {
+    /// The block of `clip` of `project` with `events` in `frame`. When
+    /// `drag` moves the clip, the block moves by a transform, and when `drag`
+    /// trims it, the block takes its trimmed place and width. Both change only
+    /// the style of the block, and no tile renders again.
+    fn of(
+        project: &EditProject,
+        clip: &Clip,
+        events: ClipEvents,
+        frame: Frame,
+        drag: Option<ClipDrag>,
+    ) -> Self {
         let pixels_per_second = frame.pixels_per_second();
         let start = clip.timeline_offset.get();
         let width = events.length() * pixels_per_second;
         let x = frame.x_of(start);
         let place = format!("left: {}px; width: {width}px;", start * pixels_per_second);
         let dragging = drag.filter(|drag| drag.clip() == clip.id);
-        let trimmed = dragging.and_then(|drag| drag.trimmed_block(pixels_per_second));
-        let moved = dragging.and_then(|drag| drag.offset(pixels_per_second));
+        let trimmed = dragging.and_then(|drag| drag.trimmed_block(project, pixels_per_second));
+        let moved = dragging.and_then(|drag| drag.offset(project, pixels_per_second));
         let (class, style, label_x) = match (trimmed, moved) {
             (Some(block), _) => (
                 TRIMMED_CLIP_CLASS,
@@ -1231,14 +1299,22 @@ fn span_in_window(start: f64, end: f64, frame: Frame) -> Option<(f64, f64)> {
 
 /// An annotation marker as the view draws it.
 struct AnnotationRow {
-    /// The identifier of the annotation, as the key of the element.
-    key: u64,
+    /// The identifier of the annotation, also as the key of the element.
+    id: AnnotationId,
+    /// The class of the bar: `DRAGGED_BAR_CLASS` during its move,
+    /// `RESIZED_BAR_CLASS` during a drag of its right edge, else `BAR_CLASS`.
+    class: &'static str,
     /// The left edge of the bar in the window, in pixels.
     x: f64,
     /// The width of the bar in pixels.
     width: f64,
-    /// The label of the annotation, as `label_of` gives it: its first line
-    /// that is not blank, trimmed.
+    /// The distance in pixels from the right edge of the bar in the window to
+    /// the right edge of its handle, or `None` for a bar that shows no handle.
+    /// The distance is below zero when the window cuts the handle.
+    handle: Option<f64>,
+    /// The label of the annotation, as `bar_label_of` gives it: the first line
+    /// of its text that is not blank, trimmed, or the kind and the place of its
+    /// highlight.
     label: String,
     /// The annotation in one sentence, for the pointer and for a screen
     /// reader.
@@ -1249,22 +1325,48 @@ impl AnnotationRow {
     /// The row of `marker` in `frame`, or `None` for an annotation outside the
     /// window. The bar is clamped to the window, and it is at least
     /// `MIN_SPAN_WIDTH` pixels wide, so a short annotation stays visible (see
-    /// `span_in_window`).
-    fn of(marker: &AnnotationMarker, frame: Frame) -> Option<Self> {
-        let start = marker.start.get();
-        let end = start + marker.duration.get();
+    /// `span_in_window`). `drag` holds the drag of a bar and the time span that
+    /// it gives its annotation. When that annotation is `marker`, the row has
+    /// the times of the drag.
+    ///
+    /// `ends` holds the ends of the timeline of the project. A bar that is wide
+    /// enough shows a handle at its right edge (see `BarEnds::has_handle`),
+    /// unless that edge is outside the window. The width before the drag
+    /// counts, so the handle stays during the drag.
+    fn of(
+        marker: &AnnotationMarker,
+        ends: BarEnds,
+        frame: Frame,
+        drag: Option<(AnnotationDrag, Span)>,
+    ) -> Option<Self> {
+        let held = Span::of(marker);
+        let dragged = drag
+            .filter(|(drag, _)| drag.annotation() == marker.id)
+            .map(|(drag, span)| (span, drag.grip()));
+        let (span, class) = match dragged {
+            None => (held, BAR_CLASS),
+            Some((span, Grip::End)) => (span, RESIZED_BAR_CLASS),
+            Some((span, Grip::Body | Grip::Start)) => (span, DRAGGED_BAR_CLASS),
+        };
+        let (start, end) = (span.start, span.end());
         let (x, width) = span_in_window(start, end, frame)?;
-        let label = label_of(&marker.content.text);
+        let handle = ends
+            .has_handle(held, frame)
+            .then(|| x + width - frame.x_of(ends.right_edge(span)))
+            .filter(|right| *right > -HANDLE_WIDTH);
+        let label = bar_label_of(&marker.content.shape);
         Some(Self {
-            key: marker.id.0,
+            id: marker.id,
+            class,
             x,
             width,
-            label: label.to_owned(),
+            handle,
             description: format!(
                 "Annotation {label} from {} to {}",
                 format_clock(start, true),
                 format_clock(end, true)
             ),
+            label,
         })
     }
 }

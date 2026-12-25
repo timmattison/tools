@@ -1,5 +1,5 @@
-//! The parts that each subcommand shares: the range of days, the read of the
-//! transcripts with its progress bar, and the write of the page.
+//! The parts that the subcommands share: the range of days, the read of the
+//! transcripts with its progress bar, and the write of a file.
 
 use std::fmt;
 use std::io::{self, Write as _};
@@ -18,9 +18,9 @@ const DATE_FORMAT: &str = "%Y-%m-%d";
 /// The word before the progress bar.
 const BAR_PREFIX: &str = "Files";
 
-/// The options that select the transcripts and the days.
+/// The options that select the days.
 #[derive(Debug, clap::Args)]
-pub struct SourceArgs {
+pub struct RangeArgs {
     /// The first day of the range (YYYY-MM-DD, local, inclusive) [default: the day of the first entry that counts]
     #[arg(long, value_name = "DATE", value_parser = parse_date)]
     since: Option<NaiveDate>,
@@ -28,7 +28,11 @@ pub struct SourceArgs {
     /// The last day of the range (YYYY-MM-DD, local, inclusive) [default: the day of the last entry that counts]
     #[arg(long, value_name = "DATE", value_parser = parse_date)]
     until: Option<NaiveDate>,
+}
 
+/// The option that selects the transcripts.
+#[derive(Debug, clap::Args)]
+pub struct SourceArgs {
     /// The directory that holds the transcripts [default: ~/.claude/projects]
     #[arg(long, value_name = "DIR")]
     projects_dir: Option<PathBuf>,
@@ -70,10 +74,10 @@ pub enum SourceError {
     Find(#[from] FindError),
 }
 
-/// The page cannot be written.
+/// A file cannot be written.
 #[derive(Debug, thiserror::Error)]
 #[error(
-    "cannot write the page to {}: {source}. Give a file in a directory that exists and that you \
+    "cannot write the file {}: {source}. Give a file in a directory that exists and that you \
      can write to, with --output <FILE>.",
     path.display()
 )]
@@ -117,7 +121,7 @@ impl fmt::Display for DateRange {
     }
 }
 
-impl SourceArgs {
+impl RangeArgs {
     /// The range that the options ask for.
     ///
     /// # Errors
@@ -129,7 +133,9 @@ impl SourceArgs {
             (since, until) => Ok(DateRange { since, until }),
         }
     }
+}
 
+impl SourceArgs {
     /// Reads the transcripts, and writes the closing line of the read to
     /// standard error. Gives the directory of the transcripts too.
     ///
@@ -186,17 +192,22 @@ pub(crate) fn number(count: usize) -> String {
     count.to_formatted_string(&Locale::en)
 }
 
-/// Writes `page` to the file `path`, and prints the path.
+/// Writes `text` to the file `path`, and prints the path.
 ///
 /// # Errors
 ///
 /// Returns a [`WriteError`] when the file cannot be written.
-pub fn write_page(path: &Path, page: String) -> Result<(), WriteError> {
-    std::fs::write(path, page).map_err(|source| WriteError {
+pub fn write_file(path: &Path, text: String) -> Result<(), WriteError> {
+    std::fs::write(path, text).map_err(|source| WriteError {
         path: path.to_path_buf(),
         source,
     })?;
-    // The page is there also when nobody reads the path.
-    let _ = writeln!(io::stdout(), "{}", path.display());
+    print_path(path);
     Ok(())
+}
+
+/// Prints the path of a file that the run made.
+pub(crate) fn print_path(path: &Path) {
+    // The file is there also when nobody reads the path.
+    let _ = writeln!(io::stdout(), "{}", path.display());
 }

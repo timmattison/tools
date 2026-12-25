@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 use termstate::TerminalTheme;
+use termvideo::annotation::Annotation;
 use termvideo::{Progress, Settings, Source};
 
 use super::progress::ProgressFormat;
@@ -62,6 +63,17 @@ pub async fn export_video(
             if chapters.is_none() && total > 0 {
                 progress.message(&format!(
                     "GIF has no chapters: the {total} chapter(s) are not in the GIF."
+                ));
+            }
+            let highlights = recording
+                .annotations
+                .iter()
+                .filter(|annotation| matches!(annotation, Annotation::Highlight(_)))
+                .count();
+            if highlights > 0 {
+                progress.message(&format!(
+                    "A video does not show the highlights: the {highlights} highlight(s) are not \
+                     in the video. `beta export web` shows them."
                 ));
             }
             progress.message("Generating and encoding video...");

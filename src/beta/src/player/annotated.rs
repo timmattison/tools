@@ -1,4 +1,5 @@
-//! The screen of a recording that has annotations.
+//! The screen of a recording that shows a text annotation. In this module, an
+//! annotation is a text annotation, because the player does not draw a highlight.
 //!
 //! The player does not write the recorded bytes of such a recording. It feeds
 //! them to the emulator of `termstate`, puts the annotations over the cells of
@@ -9,8 +10,8 @@ use anyhow::Result;
 use termstate::paint::{glyph_of, Glyph, Look, Writer};
 use termstate::{Cell, ColorSource, TerminalState, TerminalTheme, WIDE_CONTINUATION};
 use termvideo::annotation::{
-    columns_of, in_draw_order, opacity, parse_color, to_channel, wrapped_lines, Annotation,
-    AnnotationPosition,
+    columns_of, in_draw_order, opacity, parse_color, to_channel, wrapped_lines, AnnotationPosition,
+    TextAnnotation,
 };
 use unicode_width::UnicodeWidthChar;
 
@@ -56,7 +57,7 @@ pub struct AnnotatedScreen {
     recording: Size,
     viewer: Size,
     /// The annotations that show, in the order of their draw.
-    notes: Vec<Annotation>,
+    notes: Vec<TextAnnotation>,
     layout: Layout,
     /// The model of the terminal of the viewer, or `None` before the first
     /// paint and after a resize.
@@ -294,7 +295,7 @@ impl Layout {
     /// has rows for all of its lines there. The annotations above get their
     /// rows first. Each other annotation goes over the top rows or over the
     /// bottom rows of the recording.
-    fn new(notes: &[Annotation], recording: Size, viewer: Size) -> Self {
+    fn new(notes: &[TextAnnotation], recording: Size, viewer: Size) -> Self {
         let mut boxes: Vec<NoteBox> = notes
             .iter()
             .map(|note| NoteBox::new(note, recording, viewer))
@@ -341,7 +342,7 @@ impl NoteBox {
     ///
     /// An overlay at a cell outside the recording goes to the last column or to
     /// the last row. Each other annotation goes to the middle of the recording.
-    fn new(note: &Annotation, recording: Size, viewer: Size) -> Self {
+    fn new(note: &TextAnnotation, recording: Size, viewer: Size) -> Self {
         let visible_columns = recording.columns.min(viewer.columns);
         let lines_from = |left: usize| {
             lines_of(

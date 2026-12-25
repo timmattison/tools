@@ -11,7 +11,7 @@ use super::text::draw_line;
 use super::video::FontManager;
 use crate::annotation::{
     columns_of, in_draw_order, opacity, parse_color, to_channel, wrapped_lines, Annotation,
-    AnnotationPosition, AnnotationStyle,
+    AnnotationPosition, AnnotationStyle, TextAnnotation,
 };
 
 /// The space to the left and to the right of the text, in units of the
@@ -145,7 +145,7 @@ impl AnnotationLayer {
 
 /// One annotation of a video.
 struct Item {
-    annotation: Annotation,
+    annotation: TextAnnotation,
     text: TextBox,
     /// The image of the part of the box that is in the frame, with its text,
     /// from its first draw to its end. Its colors are premultiplied by its
@@ -170,7 +170,7 @@ impl TextBox {
     /// A cell outside the terminal gives the last column or the last row.
     /// [`wrapped_lines`] wraps the text at the right edge of the terminal, or
     /// at most at the right edge of the frame.
-    fn new(annotation: &Annotation, columns: u16, rows: u16) -> Self {
+    fn new(annotation: &TextAnnotation, columns: u16, rows: u16) -> Self {
         let place = match annotation.position {
             AnnotationPosition::Above => Place::Above,
             AnnotationPosition::Below => Place::Below,
@@ -323,7 +323,7 @@ mod tests {
 
     use super::AnnotationLayer;
     use crate::annotation::{
-        Annotation, AnnotationPosition, AnnotationStyle, AnnotationTransition,
+        Annotation, AnnotationPosition, AnnotationStyle, AnnotationTransition, TextAnnotation,
     };
     use crate::layout::FrameLayout;
     use crate::video::FontManager;
@@ -334,7 +334,7 @@ mod tests {
 
     /// An annotation of `lines` lines of text that shows from 0 s to 1 s.
     fn note(lines: usize, position: AnnotationPosition, font_scale: f64) -> Annotation {
-        Annotation {
+        Annotation::Text(TextAnnotation {
             start: 0.0,
             duration: 1.0,
             text: vec!["x"; lines].join("\n"),
@@ -346,7 +346,7 @@ mod tests {
                 corner_radius: 0.0,
             },
             transition: AnnotationTransition::Instant,
-        }
+        })
     }
 
     #[test]

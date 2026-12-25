@@ -695,6 +695,8 @@ h3 {
   font-size: 12px;
 }
 
+/* A drag that starts on selected text starts a drag of the browser, which
+   cancels the pointer. */
 .annotation-mark {
   position: absolute;
   bottom: 0;
@@ -703,7 +705,32 @@ h3 {
   border-left: 1px solid #f9e2af;
   background: rgba(249, 226, 175, 0.3);
   overflow: hidden;
-  pointer-events: none;
+  cursor: grab;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.annotation-mark-dragged {
+  z-index: 4;
+  box-shadow: inset 0 0 0 1px #f9e2af;
+  cursor: grabbing;
+}
+
+.annotation-mark-resized {
+  z-index: 4;
+  box-shadow: inset 0 0 0 1px #f9e2af;
+  cursor: ew-resize;
+}
+
+.annotation-mark-handle {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  cursor: ew-resize;
+}
+
+.annotation-mark-handle:hover {
+  background: rgba(255, 255, 255, 0.18);
 }
 
 .annotation-mark-label {
@@ -713,7 +740,6 @@ h3 {
   line-height: 14px;
   color: #f9e2af;
   white-space: nowrap;
-  pointer-events: auto;
 }
 
 .export-bar {
