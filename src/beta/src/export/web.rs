@@ -2253,12 +2253,7 @@ const numbers = (text) => (String(text).match(/-?\d+(\.\d+)?(e-?\d+)?/g) || []).
     fn a_page_of_a_recording_with_no_zoom_holds_no_zoom_code() {
         for recording in [recording(Vec::new()), recording_with_annotations()] {
             let html = page(&recording, false);
-            for code in [
-                "ZoomLayer",
-                "zoomProgress",
-                "zoom-overlay",
-                "overflow: clip",
-            ] {
+            for code in ["ZoomLayer", "zoomProgress", "zoom-overlay"] {
                 assert!(!html.contains(code), "{code}");
             }
         }
@@ -2350,6 +2345,22 @@ for (const time of [0.5, 1.5, 3, 5]) {
         assert_eq!(
             run_zooms(&serde_json::json!([unscaled]), epilogue),
             ["0.5 auto", "1.5 auto", "3 auto", "5 auto"]
+        );
+    }
+
+    #[test]
+    fn the_container_cuts_its_content_only_while_the_view_is_in_a_region_under_node() {
+        // A highlight can extend outside the container, and the full screen must
+        // show it.
+        let epilogue = r#"
+for (const time of [0.5, 1.5, 3, 5]) {
+    player.seekTo(time);
+    console.log(`${time} ${host.parentNode.style.overflow}`);
+}
+"#;
+        assert_eq!(
+            run_zooms(&serde_json::json!([zoom_json()]), epilogue),
+            ["0.5 visible", "1.5 clip", "3 clip", "5 visible"]
         );
     }
 
@@ -2572,11 +2583,13 @@ console.log(host.parentNode.children.map((e) => e.className || 'terminal').join(
     }
 
     #[test]
-    fn the_styles_of_a_zoom_put_the_dim_under_the_highlights_and_stop_a_scroll_of_the_page() {
+    fn the_styles_of_a_zoom_put_the_dim_under_the_highlights_and_cut_it_at_the_screen() {
         let mut recording = recording_with_zooms(&serde_json::json!([zoom_json()]));
         recording.annotations = recording_with_annotations().annotations;
         let html = page(&recording, false);
-        assert!(css_rule(&html, ".terminal-container").contains("overflow: clip;"));
+        // The script cuts the container, and only while a transform is active.
+        let container = css_rule(&html, ".terminal-container");
+        assert!(!container.contains("overflow"), "{container}");
         let terminal = css_rule(&html, "#terminal");
         assert!(terminal.contains("height: auto;"), "{terminal}");
         assert!(terminal.contains("transform-origin: 0 0;"), "{terminal}");
