@@ -577,6 +577,7 @@ fn the_same_limit_outside_the_test_code_of_a_source_file_passes() {
     for product in [
         SHORT_WAIT.to_owned(),
         format!("mod product {{ {SHORT_WAIT} }}"),
+        format!("mod product {{ {SHORT_WAIT}\n#[cfg(test)]\nmod tests {{ fn nothing() {{}} }}\n}}"),
         format!("#[cfg(unix)]\nmod product {{ {SHORT_WAIT} }}"),
         format!("#[cfg(not(test))]\nmod product {{ {SHORT_WAIT} }}"),
         format!("#[cfg(any(test, target_os = \"linux\"))]\nmod product {{ {SHORT_WAIT} }}"),

@@ -172,7 +172,7 @@ const SOURCE_MODE: u32 = 0o640;
 const OLD_MODE: u32 = 0o600;
 
 /// How long a wait lasts. It bounds a hang. No test asserts a duration.
-const PATIENCE: Duration = Duration::from_secs(60);
+const PATIENCE: Duration = testwait::EVENT_BOUND;
 
 /// How many single bytes the background test feeds after it types a line. A
 /// pause of one [`GLANCE`] comes after each byte, and the key listener of `prcp`
