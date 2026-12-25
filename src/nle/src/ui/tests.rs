@@ -2135,7 +2135,7 @@ async fn the_export_bar_says_that_a_video_does_not_show_the_highlights() {
     let add = window.add_annotation_button();
     // The presets come after the Add Annotation button, and the arrow is the last.
     let [_, _, _, _, _, _, _, _, _, _, _, _, _, _, arrow, ..] = window.load_buttons();
-    let [_, _, text, ..] = window.annotation_fields();
+    let [start, _, text, ..] = window.annotation_fields();
     let shown = |window: &mut Window| {
         ExportKind::ALL.map(|kind| {
             window.choose(window.kind_select(), kind.key());
@@ -2143,13 +2143,16 @@ async fn the_export_bar_says_that_a_video_does_not_show_the_highlights() {
         })
     };
 
+    window.type_into(start, "1");
     window.type_into(text, "Build");
     window.click(add);
+    assert!(!window.html().contains("No annotations yet"));
     assert_eq!(
         shown(&mut window),
         ExportKind::ALL.map(|kind| (kind, false))
     );
 
+    window.type_into(start, "1");
     window.click(arrow);
     window.click(add);
     assert_eq!(
