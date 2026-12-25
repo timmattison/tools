@@ -4,8 +4,8 @@ A desktop application for the terminal recordings that `beta` writes. It opens
 a `.json` or `.json.gz` recording, makes an edit project of it, shows its
 metadata, shows its clips on a timeline, plays the edited recording in its
 preview pane, and exports the edited recording. The window can add, edit, and
-remove the chapter markers and the annotations of the project, and the
-timeline shows them. Under the tracks, the timeline shows the marks of the
+remove the chapter markers, the annotations, and the [zooms](#zooms) of the
+project, and the timeline shows them. Under the tracks, the timeline shows the marks of the
 filters and the markers of the analyzers on a strip of the edited recording. The
 window also loads your [plugins](#plugins): filters, analyzers, and renderers.
 
@@ -31,7 +31,8 @@ length, or a clip that a clip on a later track cuts at its start. A blue line
 marks the time of each chapter, with its label on the ruler. A yellow bar at
 the bottom of the tracks marks the time of each annotation, with the first line
 of its text that is not blank. The list shows the same label. The bar of a
-highlight shows its kind and its place, for example `Row range: rows 5 to 10`. A
+highlight shows its kind and its place, for example `Row range: rows 5 to 10`. An
+orange bar above the yellow bars marks the time of each zoom, with its level. A
 green line marks each pause that you added, with the duration of the pause as its
 label. A purple line with a block (`█`) marks each place where a redaction changed
 the recording.
@@ -500,9 +501,9 @@ The editing engine of the crate has eight parts:
 - **Edit project** (`EditProject`): clips of source recordings, placed on the
   tracks of the timeline, the transition of each clip, the filters that apply
   to the result, the analyzers that read the edited recording, the chapter
-  markers, and the annotations. An edit never changes a source recording. A project saves to JSON, plain or gzip, and
-  loads back. A save writes each source recording once, also when several clips
-  cut it.
+  markers, the annotations, and the zooms. An edit never changes a source
+  recording. A project saves to JSON, plain or gzip, and loads back. A save
+  writes each source recording once, also when several clips cut it.
 - **Filter pipeline** (`FilterRegistry`): a filter is a pure function,
   registered by kind. The filters of a project run in order, each on the whole
   timeline or on a range of it. An event filter,
@@ -596,7 +597,7 @@ The editing engine of the crate has eight parts:
   The filters of issue #154 parse their options as a Rust type, so the render
   refuses a missing option, a value of the wrong type, and a key that the
   filter does not know. The window adds a pause insertion with a click on the
-  timeline, but it cannot add the other two yet. Issue #846 adds more filters.
+  timeline, but it cannot add the other two yet.
 
   The two in-place filters read the escape sequences with one reader, and one
   splicer (`filters/splice.rs`) puts each rewritten sequence back into the
@@ -605,9 +606,10 @@ The editing engine of the crate has eight parts:
   splices the clips by the rules above: the play order, the hard cut or the
   fade, the repaint of a trimmed clip, the later start that wins, and the
   padded size. The chapter markers go into the
-  `chapters` list of the recording, and the annotations go into its
-  `annotations` list. `render_with_marks` also gives the marks of the
-  filters, the time map (`TimeMap`, issue #819), and the stages. A stage
+  `chapters` list of the recording, the annotations go into its `annotations`
+  list, and the zooms go into its `zooms` list. `render_with_marks` also gives
+  the marks of the filters, the time map (`TimeMap`, issue #819), and the
+  stages. A stage
   (`Stage`) holds the time map and the end of the timeline that one filter
   gets, after the filters before it. The pause tool converts a click with the
   stage of the new filter, because the option `at` of a pause is on that
@@ -928,6 +930,46 @@ export bar shows a notice when the project has a highlight. The
 [README of beta](../beta/README.md#highlights-in-the-html-player) gives the rules
 of the draw.
 
+## Zooms
+
+A zoom moves the view of a player into a region of the screen for a time, and it
+makes the other cells dim. Then the view moves back to the full screen. The
+properties panel holds the **Zooms** panel. To add a zoom, fill in its fields, and
+click **Add Zoom**. **Edit** puts a zoom back in the form, and **Remove** deletes
+it. Each change is an edit, thus undo and redo include it, and the project file
+keeps the zooms.
+
+| Field | Meaning | New zoom |
+|---|---|---|
+| **Start** | The time when the view starts to move. It takes the same forms as the time of a chapter. | empty |
+| **Duration** | The time from the start until the view is back at the full screen. | 3 |
+| **Level** | The largest scale of the terminal, from 1 to 8. A level of 1 does not scale, and it only makes the other cells dim. | 2 |
+| **First row**, **Last row** | The rows of the region. Row 0 is the top row, and the last row is in the region. | 0 and 11 |
+| **First column**, **Last column** | The columns of the region. Column 0 is the left column, and the last column is in the region. | 0 and 39 |
+| **Transition time** | The seconds of the move into the region, and of the move back. Each move lasts at most half the duration. A time of 0 gives a jump. | 0.5 |
+
+The view shows the whole region also when the level is too large for it: the
+scale is then smaller than the level. Two zooms can overlap. When the second one
+starts, the view moves from the first region to the second one with no jump.
+
+The start of a zoom is on the timeline before the filters. The render moves its
+start and its end through the filters by the rules of an annotation, and the list
+shows the same note `after the end`. The level, the region, and the transition
+time do not change. The region names cells of the edited recording. Thus, if a
+[viewport filter](#the-viewport-filter) crops the screen, use the row and column
+numbers of the cropped screen.
+
+The preview pane does not show the zooms, and the bar of a zoom on the timeline
+has no drag. Only a web page shows the zooms: the export of a web page in `nle`,
+and `beta export web`. A video and `beta play` leave them out. For an MP4 or a GIF,
+the export bar shows a notice when the project has a zoom. The
+[README of beta](../beta/README.md#zooms-in-the-html-player) gives the rules of the
+view. The design is in `specs/2026-12-24-nle-zoom-design.md`.
+
+When `nle` opens a recording, each zoom of the recording becomes a zoom of the
+project. A value that the panel refuses, for example a level above 8, stops the
+open.
+
 ## The cursor filter
 
 The `cursor` filter sets how the cursor looks in the rendered recording. It
@@ -1068,9 +1110,9 @@ each full reset (RIS) and each soft reset (DECSTR or DECSCL), it writes a reset
 of the palette (OSC 104) and of the shape and the blink of the cursor
 (`CSI 0 SP q`, then `CSI ? 12 l`), because the terminal resets them there. The
 color of the cursor stays, as in xterm. The design is in
-`specs/2026-11-27-nle-viewport-filter-design.md`. A zoom into a
-region over time cannot go into escape sequences, thus it waits for the export
-of edited recordings (issue #158).
+`specs/2026-11-27-nle-viewport-filter-design.md`. A zoom into a region over time
+cannot go into escape sequences, thus it is not a filter. [Zooms](#zooms) gives
+its rules.
 
 ## The backspace removal filter
 

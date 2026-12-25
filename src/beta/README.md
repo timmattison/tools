@@ -198,6 +198,34 @@ video.
 - **Fade**: a highlight fades as a text does. Each fade lasts at most half the
   duration.
 
+### Zooms in the HTML player
+
+A recording can hold zooms. During a zoom, the view of the HTML player moves into
+a region of the screen, and the other cells become dim. Only the HTML player shows
+the zooms. A video and `beta play` leave them out, and the report of
+`beta export video` says how many zooms are not in the video.
+
+- **Move**: the view moves in after the start, and it is back at the full screen at
+  the end. Each move starts and stops slowly, and it lasts at most half the
+  duration.
+- **Scale**: the terminal gets at most `level` times larger. If the region does not
+  fit into the view at that scale, the scale is smaller, thus the whole region
+  shows.
+- **Place**: the center of the region goes to the center of the view. Near an edge
+  of the screen, the view stops at that edge.
+- **Dim**: black at an opacity of 0.6 covers the cells outside the region.
+- **Annotations**: the highlights and the texts over the terminal move with it, and
+  they are not dim. A text above or below the terminal stays at its place.
+- **Two zooms at the same time**: the view goes from the region of the first zoom to
+  the region of the second zoom with no jump.
+- **Outside the screen**: a row or a column outside the screen becomes the last
+  one.
+
+The player keeps its time running after the last event until the last zoom ends. A
+page with a zoom keeps the terminal at the columns and the rows of the recording, as
+a page with an annotation does. The page of a recording with no zoom holds no zoom
+code.
+
 ### Annotations in a video
 
 A video draws the text of an annotation with the font of the terminal. A band
@@ -364,6 +392,15 @@ The recording format is JSON-based and compatible with asciinema v2 format struc
       "highlight": {"kind": "rows", "first_row": 5, "last_row": 10},
       "transition": {"kind": "instant"}
     }
+  ],
+  "zooms": [
+    {
+      "start": 9.0,
+      "duration": 4.0,
+      "level": 2.0,
+      "region": {"first_row": 5, "last_row": 10, "first_column": 0, "last_column": 39},
+      "transition_duration": 0.5
+    }
   ]
 }
 ```
@@ -412,6 +449,19 @@ the last row and column are in the region, and `color` is a CSS color:
 
 `beta record` writes no annotations. The `nle` editor writes them, in the order
 of their start.
+
+`zooms` is optional too. Each zoom has these keys:
+
+- `start` and `duration`: the time in seconds from the start of the recording when
+  the view starts to move, and the time until it is back at the full screen.
+- `level`: the largest scale of the terminal. The player limits it to 1 through 8.
+- `region`: the rows and the columns that stay clear. Row 0 is the top row, and
+  column 0 is the left column. The last row and the last column are in the region.
+- `transition_duration`: the length in seconds of the move in, and of the move
+  back. Each move lasts at most half the `duration`.
+
+`beta record` writes no zooms. The `nle` editor writes them, in the order of their
+start.
 
 ## Examples
 

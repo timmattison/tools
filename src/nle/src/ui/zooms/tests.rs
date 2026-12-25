@@ -70,9 +70,12 @@ fn the_default_form_zooms_into_the_top_left_quarter_of_a_screen_of_80_by_24() {
     assert_eq!(content, expected);
 }
 
+/// A change of one field of the form.
+type Change = fn(&mut Form);
+
 #[test]
 fn read_gives_the_message_of_each_bad_field() {
-    let cases: [(fn(&mut Form), &str); 11] = [
+    let cases: [(Change, &str); 11] = [
         (|f| f.start = " ".into(), "the time is empty"),
         (|f| f.duration = "0".into(), "the duration is not above 0"),
         (
