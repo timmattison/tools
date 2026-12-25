@@ -83,8 +83,8 @@ classifier decides the *kind* of a row (blank, comment, or code) and the two
 marking rules decide the *bucket* of a row (production or test), and neither
 decision reads the other.
 
-`src/cdva/tests/repository.rs` asserts it over every file of this repository,
-which is a tree nobody wrote to suit the tool.
+`src/cdva/tests/integration/repository.rs` asserts it over every file of this
+repository, which is a tree nobody wrote to suit the tool.
 
 ## The two rules
 
@@ -315,8 +315,9 @@ spellings do more damage: the glob `"tests/**"` opens a block comment for
 `*/` and reads `c */` as code. Rust nests a block comment, so those rows are a
 comment to the end. No source of this repository holds one, so this class costs
 nothing here; it is measured on the sample pinned in
-`src/cdva/tests/lines.rs`, where `cloc` reports comment=3 code=7 and `cdva`
-reports comment=4 code=6. Those numbers are not to be "fixed" toward `cloc`.
+`src/cdva/tests/integration/lines.rs`, where `cloc` reports comment=3 code=7 and
+`cdva` reports comment=4 code=6. Those numbers are not to be "fixed" toward
+`cloc`.
 
 So a total from `cdva` will not always match `cloc` row for row. The invariant
 above is internal: it says the two buckets of this tool sum to the unsplit

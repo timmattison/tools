@@ -4,8 +4,8 @@
 //! glob beside a path it must mark, asserted at the root of the walk and again
 //! three directories down. The second half is the one that matters. A glob such
 //! as `tests/**` compiled as written matches only at the root, so it would miss
-//! `src/cdva/tests/lang.rs` — the common case — and the miss reads as a clean
-//! production verdict that nobody can tell from a correct one.
+//! `src/cdva/tests/integration/lang.rs` — the common case — and the miss reads as
+//! a clean production verdict that nobody can tell from a correct one.
 
 use cdva::{PathRules, PathVerdict};
 use std::collections::BTreeSet;
@@ -269,7 +269,7 @@ fn a_leading_slash_anchors_a_glob_to_the_root() {
 #[test]
 fn the_verdict_names_the_glob_as_the_user_wrote_it() {
     assert_eq!(
-        builtin_verdict("src/cdva/tests/lang.rs"),
+        builtin_verdict("src/cdva/tests/integration/lang.rs"),
         marked("tests/**"),
         "the verdict reads back the pattern of the table, not the anchored rewrite of it"
     );

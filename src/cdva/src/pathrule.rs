@@ -8,13 +8,13 @@
 //!
 //! A glob is written the way a reader thinks of it — `tests/**`, `*_test.go` —
 //! and compiled so it matches at any depth. `tests/**` compiled as written
-//! matches `tests/lang.rs` at the root of the walk and nothing else, so it
-//! would miss `src/cdva/tests/lang.rs`, which is the common case. Worse, the
-//! miss is spelled as a clean production verdict that reads exactly like a
-//! correct one. So every pattern that does not already say otherwise is
-//! prefixed with `**/` before it is compiled. A pattern that begins with `/` is
-//! the escape hatch for a user who means "only at the top": the slash comes off
-//! and the rest is compiled as written, anchored to the root.
+//! matches `tests/integration/lang.rs` at the root of the walk and nothing else,
+//! so it would miss `src/cdva/tests/integration/lang.rs`, which is the common
+//! case. Worse, the miss is spelled as a clean production verdict that reads
+//! exactly like a correct one. So every pattern that does not already say
+//! otherwise is prefixed with `**/` before it is compiled. A pattern that begins
+//! with `/` is the escape hatch for a user who means "only at the top": the slash
+//! comes off and the rest is compiled as written, anchored to the root.
 //!
 //! The verdict always names the pattern as it was written, never the rewrite.
 //!
