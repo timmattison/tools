@@ -196,17 +196,13 @@ fn run_in(
     scratch: &Path,
     deadline: Duration,
 ) -> IssueOutcome {
-    let started = Instant::now();
-    press(
-        steps,
-        deadline,
-        || started.elapsed(),
-        |command, wait| run_step(shell, command, workdir, scratch, wait, deadline),
-    )
+    press(steps, deadline, Instant::now, |command, wait| {
+        run_step(shell, command, workdir, scratch, wait, deadline)
+    })
 }
 
 /// Run `steps` with `run_step`, which gets the command of a step and the
-/// longest time to wait for it. `elapsed` gives the time since the press.
+/// longest time to wait for it. `now` reads the clock.
 ///
 /// The steps run in order, and these four rules decide what a step means:
 ///
@@ -226,12 +222,13 @@ fn run_in(
 fn press(
     steps: &Steps,
     deadline: Duration,
-    elapsed: impl Fn() -> Duration,
+    now: impl Fn() -> Instant,
     mut run_step: impl FnMut(&ShellCommand, Duration) -> StepEnd,
 ) -> IssueOutcome {
+    let started = now();
     // `saturating_sub` stops at zero. A step that starts with nothing left
     // waits for zero, so it reports "still running" at once.
-    let left = || deadline.saturating_sub(elapsed());
+    let left = || deadline.saturating_sub(now().saturating_duration_since(started));
     let mut last = match run_step(&steps.first, left()) {
         StepEnd::Opened => return IssueOutcome::opened(),
         StepEnd::Failed(outcome) => outcome,
@@ -449,7 +446,7 @@ mod run_tests {
     /// first step takes `first_takes` and fails. The test owns the clock, so
     /// no step runs and no time passes.
     fn waits_of_two_steps(deadline: Duration, first_takes: Duration) -> Vec<Duration> {
-        let clock = std::cell::Cell::new(Duration::ZERO);
+        let clock = std::cell::Cell::new(Instant::now());
         let mut waits = Vec::new();
         let outcome = press(
             &two_steps(),
