@@ -220,7 +220,7 @@ the zooms. A video and `beta play` leave them out, and the report of
   xterm.js then finds the wrong cell. To select text or to open a link, pause at a
   time when the full screen shows.
 - **Two zooms at the same time**: the view goes from the region of the first zoom to
-  the region of the second zoom with no jump.
+  the region of the second zoom with no jump, except for a transition of 0 s.
 - **Outside the screen**: a row or a column outside the screen becomes the last
   one.
 

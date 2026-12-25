@@ -581,7 +581,8 @@ const HTML_TEMPLATE: &str = r#"<!DOCTYPE html>
 
             // Show the view at `time`. A zoom goes over each zoom that starts before
             // it: it gets its progress, and the earlier zooms share the rest. Thus
-            // the view goes from one region to the next one with no jump.
+            // the view goes from one region to the next one with no jump, except
+            // for a transition of 0 s.
             draw(time) {
                 let [x, y, scale, rest] = [0, 0, 1, 1];
                 for (const { zoom, element, target } of this.items) {

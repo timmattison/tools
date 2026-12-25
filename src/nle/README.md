@@ -950,7 +950,8 @@ keeps the zooms.
 
 The view shows the whole region also when the level is too large for it: the
 scale is then smaller than the level. Two zooms can overlap. When the second one
-starts, the view moves from the first region to the second one with no jump.
+starts, the view moves from the first region to the second one with no jump,
+except for a transition time of 0.
 
 The start of a zoom is on the timeline before the filters. The render moves its
 start and its end through the filters by the rules of an annotation, and the list

@@ -363,8 +363,7 @@ impl EditProject {
     /// white space; each annotation id is unique; each annotation lasts more
     /// than 0 s, ends at a finite time, and passes `AnnotationContent::check`;
     /// each zoom id is unique; each zoom lasts more than 0 s, ends at a finite
-    /// time, and passes `ZoomContent::check`. Two zooms can overlap, because the
-    /// view goes from one to the other with no jump.
+    /// time, and passes `ZoomContent::check`. Two zooms can overlap.
     ///
     /// # Errors
     /// Returns `NleError::InvalidProject` for the first broken rule.
