@@ -1462,6 +1462,10 @@ output is unique. On 2026-12-23, this workspace had 282 test targets in 125
 packages, and this repository wrote 110 GB to the disk of one build host in 142
 minutes (issue #967).
 
+Issue #967 moved the tests of ten packages. For a build of the tests of these
+packages, the change decreased the target directory from 3.69 GB to 1.82 GB, and
+the executables above 5 MB from 2.95 GB to 1.08 GB.
+
 ### Usage
 
 - **Put a new test file in `src/<crate>/tests/integration/`**, and add its `mod`
