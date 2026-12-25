@@ -515,6 +515,9 @@ fn defective_fixtures() -> PathBuf {
 /// for one reports clean on most machines and fails on the machine that built
 /// the app. This makes one for each run instead.
 ///
+/// The bundle is at `frontend/dist`, and not at the top of the root, because
+/// [`is_build_output`] must read each component of a path.
+///
 /// The root is a temporary directory, and not a directory of the repository.
 /// Other tests of this process, and other runs of this suite, walk the
 /// repository at the same time, and a walk fails on a directory that goes away
@@ -524,7 +527,7 @@ fn root_with_build_output() -> tempfile::TempDir {
         .prefix("cdva-build-output-")
         .tempdir()
         .expect("the temporary root is created");
-    let assets = root.path().join("dist").join("assets");
+    let assets = root.path().join("frontend").join("dist").join("assets");
     std::fs::create_dir_all(&assets).expect("the build directory is created");
     // The shape a bundler writes: one long row that opens a template string
     // and never closes it, which is what the Vite bundle of `nle` did.
