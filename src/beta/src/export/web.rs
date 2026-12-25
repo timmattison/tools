@@ -2560,5 +2560,9 @@ console.log(host.parentNode.children.map((e) => e.className || 'terminal').join(
         // The shadow of a dim is larger than the screen. Without this rule, it
         // also covers the controls of the page.
         assert!(overlay.contains("overflow: hidden;"), "{overlay}");
+        // The dims of two zooms add up. The default blend multiplies them, and the
+        // dim then gets weaker while the view goes from one zoom to the next.
+        let dims = css_rule(&html, ".zoom-dim");
+        assert!(dims.contains("mix-blend-mode: plus-lighter;"), "{dims}");
     }
 }
