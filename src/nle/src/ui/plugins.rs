@@ -206,7 +206,12 @@ impl Plugins {
     /// Loads all plugins. A development folder whose files do not load keeps its
     /// plugin of `old`, thus `old` must have the limits of now.
     async fn load(self, old: Vec<DevelopmentFolder>) {
-        let _turn = self.take_turn().await;
+        let turn = self.take_turn().await;
+        self.load_in(turn, old).await;
+    }
+
+    /// Does [`Self::load`] in a `turn` that the caller took.
+    async fn load_in(self, _turn: OwnedMutexGuard<()>, old: Vec<DevelopmentFolder>) {
         let store = self.store.peek().clone();
         let limits = *self.limits.peek();
         self.give(store.load(limits, old).await);
