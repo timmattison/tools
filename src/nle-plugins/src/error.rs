@@ -364,6 +364,16 @@ pub enum LoadError {
     },
 }
 
+impl LoadError {
+    /// Whether the same files can load at a later time. This is true when the
+    /// cause of the error is not in the files, for example a time limit on a
+    /// busy machine.
+    #[must_use]
+    pub fn can_go_away(&self) -> bool {
+        false
+    }
+}
+
 /// The reason why the host of the plugins does not start.
 #[derive(Debug, thiserror::Error)]
 pub enum HostError {

@@ -65,6 +65,8 @@ toml = { workspace = true }
 # through testing::executable::write_executable. Linux refuses to run a shim
 # that a fork on another test thread holds open for writing (ETXTBSY).
 gitscratch = { workspace = true, features = ["testing"] }
+# The test of a load that reaches its time limit makes its component from text.
+wat = { workspace = true }
 # The time limit of each wait of a test for an event.
 testwait = { workspace = true }
 # The feature `test-util` gives a test the clock of the pause after a change.

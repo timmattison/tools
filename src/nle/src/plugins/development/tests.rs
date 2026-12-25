@@ -2,6 +2,8 @@
 //! own, with copies of the example plugins.
 
 use std::fs;
+use std::sync::OnceLock;
+use std::time::Duration;
 
 use tempfile::TempDir;
 
@@ -329,5 +331,74 @@ fn a_folder_that_does_not_exist_yet_loads_when_it_comes() {
     assert!(failure(&absent[0]).contains("plugin.json"));
     install_in(SPAN_FORM, &folders.path("plugin"));
     let loaded = load_again(&absent).expect("a change");
+    assert_eq!(versions(&loaded), some(&["time-dilation 0.1.0"]));
+}
+
+/// The host function runs after the look at the files and before the load, thus
+/// it stands for a build that writes the component at that moment.
+#[test]
+fn a_component_that_a_build_writes_during_the_load_does_not_spoil_the_load() {
+    static COMPONENT: OnceLock<PathBuf> = OnceLock::new();
+    let folders = Folders::new(&[("plugin", SPAN_FORM)]);
+    let component = COMPONENT.get_or_init(|| folders.path("plugin/plugin.wasm"));
+    let first = load(&[folders.path("plugin")], &[], Limits::default(), || {
+        let path = COMPONENT.get().expect("the path of the component");
+        fs::write(path, "half of a component").expect("the component");
+        Ok(host())
+    });
+    assert_eq!(first[0].failure, None);
+    assert_eq!(versions(&first), some(&["time-dilation 0.1.0"]));
+    assert_eq!(
+        fs::read(component).expect("the component"),
+        b"half of a component"
+    );
+
+    let second = load_again(&first).expect("the component on the disk is different now");
+    let reason = failure(&second[0]);
+    assert!(
+        reason.contains("is not a usable WASM component"),
+        "{reason}"
+    );
+    assert_eq!(log(&second[0]), log(&first[0]), "the old version stays");
+}
+
+/// A component of a span filter whose start code does not end.
+fn a_component_that_does_not_start() -> Vec<u8> {
+    let text = format!(
+        r#"(component
+             (core module $module (func $start (loop $loop (br $loop))) (start $start))
+             (core instance (instantiate $module))
+             (instance $interface)
+             (export "nle:plugin/span-filter@{}" (instance $interface)))"#,
+        nle_plugins::API_VERSION
+    );
+    wat::parse_str(text).expect("the component is valid")
+}
+
+#[test]
+fn a_load_that_reached_its_time_limit_starts_again_at_the_next_look() {
+    let folders = Folders::new(&[("plugin", SPAN_FORM)]);
+    let component = folders.path("plugin/plugin.wasm");
+    fs::write(&component, a_component_that_does_not_start()).expect("the component");
+    // Only the deadline stops the start code.
+    let limits = Limits {
+        fuel: u64::MAX,
+        deadline: Duration::from_millis(50),
+        ..Limits::default()
+    };
+    let mut last = load(&[folders.path("plugin")], &[], limits, || Ok(host()));
+    for look in ["the first load", "the next look", "the look after it"] {
+        let reason = failure(&last[0]);
+        assert!(
+            reason.contains("the deadline of one call"),
+            "{look}: {reason}"
+        );
+        last = reload(&last, limits, || Ok(host()))
+            .unwrap_or_else(|| panic!("{look}: the same files load again"));
+    }
+
+    fs::write(&component, component_of(SPAN_FORM)).expect("the component");
+    let loaded = load_again(&last).expect("a change");
+    assert_eq!(loaded[0].failure, None);
     assert_eq!(versions(&loaded), some(&["time-dilation 0.1.0"]));
 }
