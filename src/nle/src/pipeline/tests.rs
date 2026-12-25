@@ -3383,7 +3383,10 @@ fn a_cut_filter_gets_the_size_of_a_vt100_from_run_and_the_size_of_a_screen_filte
 
 // Tests of the annotations in the render.
 
-use crate::annotation::{Annotation, AnnotationId, AnnotationMarker, AnnotationPreset};
+use crate::annotation::{
+    Annotation, AnnotationContent, AnnotationId, AnnotationMarker, AnnotationPreset,
+    AnnotationShape, AnnotationTransition, Highlight,
+};
 
 fn note(id: u64, start: f64, duration: f64, text: &str) -> AnnotationMarker {
     AnnotationMarker {
@@ -3438,6 +3441,35 @@ fn a_time_dilation_at_speed_two_halves_the_start_and_the_duration() {
     let rendered = registry.render(&project).unwrap();
 
     assert_eq!(annotation_spans(&rendered), [("a".to_string(), 1.0, 2.0)]);
+}
+
+#[test]
+fn a_time_dilation_moves_a_highlight_and_keeps_its_region() {
+    let mut registry = FilterRegistry::new();
+    registry.register_span(kind("fast"), scale_span(0.5));
+    let content = AnnotationContent {
+        shape: AnnotationShape::Highlight {
+            highlight: Highlight::Rows {
+                first_row: 5,
+                last_row: 10,
+            },
+        },
+        transition: AnnotationTransition::Instant,
+    };
+    let marker = AnnotationMarker {
+        content: content.clone(),
+        ..note(1, 2.0, 4.0, "")
+    };
+    let project = annotated_project(vec![marker], vec![all("fast")]);
+
+    let rendered = registry.render(&project).unwrap();
+
+    let expected = Annotation {
+        start: 1.0,
+        duration: 2.0,
+        content,
+    };
+    assert_eq!(rendered.annotations, [expected]);
 }
 
 #[test]

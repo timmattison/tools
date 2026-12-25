@@ -221,6 +221,8 @@ impl Highlight {
 
 /// The key that holds a highlight in the file form of an annotation.
 const HIGHLIGHT_KEY: &str = "highlight";
+/// The key that holds the text in the file form of an annotation.
+const TEXT_KEY: &str = "text";
 
 /// What an annotation shows. In a file, a text has the keys of
 /// `AnnotationText`, and a highlight has the one key `highlight`.
@@ -238,9 +240,16 @@ pub enum AnnotationShape {
 
 impl<'de> Deserialize<'de> for AnnotationShape {
     /// The key `highlight` selects the form. Thus the error of a bad key names
-    /// that key, and an untagged enum of serde gives no such error.
+    /// that key, and an untagged enum of serde gives no such error. A highlight
+    /// with a text is an error, because a save would lose the text.
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let mut keys = Value::deserialize(deserializer)?;
+        if keys.get(HIGHLIGHT_KEY).is_some() && keys.get(TEXT_KEY).is_some() {
+            return Err(de::Error::custom(format!(
+                "an annotation cannot hold a `{TEXT_KEY}` and a `{HIGHLIGHT_KEY}`: make two \
+                 annotations"
+            )));
+        }
         match keys.get_mut(HIGHLIGHT_KEY).map(Value::take) {
             Some(highlight) => {
                 Highlight::deserialize(highlight).map(|highlight| Self::Highlight { highlight })
