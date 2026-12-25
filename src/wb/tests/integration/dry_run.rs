@@ -1,12 +1,10 @@
 //! Tests that run the dry run of the built `wb` binary on this Mac.
 //!
 //! The helpers that these tests share with the tests of the limit are in
-//! `tests/support/mod.rs`. `wb` stops at its next report when its standard
+//! the module `support`. `wb` stops at its next report when its standard
 //! output has no reader.
 
 #![cfg(target_os = "macos")]
-
-mod support;
 
 use std::env;
 use std::io::{self, BufRead, BufReader, Read};
@@ -18,7 +16,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use support::{
+use crate::support::{
     helper_arguments, helper_command, helper_deadline, link, link_this_binary, start_busy,
     start_idle, test_directory, time_of, unique_name, wait_for_end_of_input, Running, BIN,
     HELPER_VARIABLE, IDLE_HELPER,
@@ -39,7 +37,7 @@ const CHILD_NEW_GROUP_VARIABLE: &str = "WB_TEST_CHILD_NEW_GROUP";
 const ARGUMENT_SEPARATOR: char = '\u{1f}';
 
 /// The name of the helper test that starts one child and waits.
-const PARENT_HELPER: &str = "helper_parent";
+const PARENT_HELPER: &str = "dry_run::helper_parent";
 
 /// The time that a test waits for the first line of a report and, because a
 /// report ends at the first line of the next report, also the time that it

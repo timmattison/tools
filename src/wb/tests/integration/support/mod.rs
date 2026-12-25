@@ -11,11 +11,6 @@
 //! on its standard input. When a test fails and drops its pipe, each helper
 //! thus stops.
 
-#![allow(
-    dead_code,
-    reason = "each test binary that holds this module uses a different part of it"
-)]
-
 use std::env;
 use std::ffi::c_int;
 use std::fs;

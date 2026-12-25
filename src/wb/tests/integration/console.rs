@@ -14,8 +14,6 @@
 
 #![cfg(target_os = "macos")]
 
-mod support;
-
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::os::fd::{FromRawFd, OwnedFd};
@@ -26,8 +24,8 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use support::{
-    helper_command, link_this_binary, pid_of, test_directory, unique_name, Event, Watched,
+use crate::support::{
+    self, helper_command, link_this_binary, pid_of, test_directory, unique_name, Event, Watched,
     BUSY_HELPER, DEADLINE_VARIABLE, EVENT_TIMEOUT,
 };
 use wb::console::STATUS_PERIOD;

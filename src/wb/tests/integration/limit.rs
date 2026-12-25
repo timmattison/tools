@@ -11,8 +11,6 @@
 
 #![cfg(target_os = "macos")]
 
-mod support;
-
 use std::env;
 use std::ffi::c_int;
 use std::io::{self, Write};
@@ -22,7 +20,7 @@ use std::process::{self, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use support::{
+use crate::support::{
     helper_command, link_this_binary, orphan_the_run, pid_of, run_files, test_directory, time_of,
     unique_name, Event, Watched, BIN, BUSY_HELPER, DEADLINE_VARIABLE, EVENT_TIMEOUT,
     HELPER_VARIABLE, IDLE_HELPER,
@@ -42,7 +40,7 @@ const WINDOW_VARIABLE: &str = "WB_TEST_WINDOW_MS";
 
 /// The name of the helper test that keeps one core busy, and measures its own
 /// CPU time over a window.
-const MEASURED_HELPER: &str = "helper_measured";
+const MEASURED_HELPER: &str = "limit::helper_measured";
 
 /// The prefix of the line that [`helper_measured`] writes.
 const MEASURED_PREFIX: &str = "wb-measured ";

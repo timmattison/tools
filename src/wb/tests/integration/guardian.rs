@@ -7,8 +7,6 @@
 //! a forged start time, thus the release treats that `wb` as gone.
 #![cfg(target_os = "macos")]
 
-mod support;
-
 use std::fs::{self, File};
 use std::mem;
 use std::path::{Path, PathBuf};
@@ -17,8 +15,8 @@ use std::sync::atomic::Ordering;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use support::{
-    helper_command, link_this_binary, pid_of, run_files, test_directory, unique_name, Event,
+use crate::support::{
+    self, helper_command, link_this_binary, pid_of, run_files, test_directory, unique_name, Event,
     Watched, BIN, BUSY_HELPER, DEADLINE_VARIABLE, EVENT_TIMEOUT, IDLE_HELPER,
 };
 use wb::ledger::{Ledger, RunRecord};
