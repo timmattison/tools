@@ -12,14 +12,6 @@
 //! process, and no test writes that environment, thus the result of a test
 //! does not follow the shell that started it.
 
-#![warn(clippy::print_stdout)]
-#![warn(clippy::print_stderr)]
-#![allow(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    reason = "every unwrap and expect in this file is an assertion, not an unhandled error: on the temporary directories and fixture files that the test just made, on the spawn of the binary that cargo just built, and on the read back of a file that the test itself wrote. The error paths of the binary are never unwrapped. A test reads them through the exit status and the standard error stream"
-)]
-
 use std::fs::File;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};

@@ -3,14 +3,6 @@
 //! Each test that touches the file system makes its own temporary directory,
 //! thus two copies of this test binary can run at the same moment.
 
-#![warn(clippy::print_stdout)]
-#![warn(clippy::print_stderr)]
-#![allow(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    reason = "every unwrap and expect in this file is an assertion, not an unhandled error"
-)]
-
 use std::cell::Cell;
 use std::fs;
 use std::fs::File;
