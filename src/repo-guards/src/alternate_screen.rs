@@ -146,7 +146,7 @@ pub const EXEMPTIONS: [Exemption; 8] = [
         reason: "its unit tests assert the exact entry bytes",
     },
     Exemption {
-        file: "src/krt/tests/terminal.rs",
+        file: "src/krt/tests/integration/terminal.rs",
         spelling: "CSI ?1049 h",
         reason: "the pty tests search the output of `krt` for the entry sequence; \
                  they write to no user terminal",

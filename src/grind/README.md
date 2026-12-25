@@ -516,11 +516,11 @@ cargo test -p gitscratch     # the shared harness and its safety suite
 cargo build --release -p grind
 ```
 
-`grind` has no `tests/safety.rs` of its own, and that is the point: everything it
+`grind` has no safety tests of its own, and that is the point: everything it
 could get wrong about *safety* is `gitscratch`'s, pinned there by mutation —
 remove the guard, watch the test fail, put it back.
 
-What `tests/cli.rs` pins is the part `gitscratch` cannot see. Every assertion is
+What `tests/integration/cli.rs` pins is the part `gitscratch` cannot see. Every assertion is
 load-bearing on the exit code, because a test that only checked the words on
 stdout would pass for a binary that answered every question with the same
 number. It covers all three codes individually, `-q` on all three paths and

@@ -7,7 +7,7 @@
 // `ic --emit-rgba` answers. FIXTURE_JSON is a copy of the output of that flag
 // for tests/fixture.png. These tests cannot see a change of the JSON of `ic`.
 // The Rust test `emit_rgba_prints_the_json_that_the_plugin_tests_hold` in
-// src/ic/tests/emit-rgba.rs holds the copy to the real output.
+// src/ic/tests/integration/emit_rgba.rs holds the copy to the real output.
 
 import type { On, RenderSurface, RenderViewport } from 'claude-code'
 import type { Engine } from 'claude-code/testing'

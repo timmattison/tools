@@ -24,7 +24,7 @@
 //! once, and `GIT_CONFIG_PARAMETERS` went through it. Git exports that variable
 //! into each hook, and it sets any configuration key in the child. The sweep
 //! reads [`std::env::vars_os`], so it also removes the variables that git adds
-//! later. `tests/inherited-environment.rs` holds this rule.
+//! later. `tests/integration/inherited_environment.rs` holds this rule.
 //!
 //! The prefix covers three families:
 //!
@@ -48,7 +48,8 @@
 //!
 //! A keep-list is safe in a way that a strip-list is not. A variable that git
 //! adds next year leaves by default, and the cost is one setting that a user
-//! states again. `tests/user-intent-environment.rs` holds the two lists disjoint.
+//! states again. `tests/integration/user_intent_environment.rs` holds the two lists
+//! disjoint.
 //!
 //! # What holds the entrance
 //!
@@ -142,8 +143,8 @@ pub const USER_INTENT_GIT_ENVIRONMENT: &[&str] = &[
 /// The `GIT_` variables git exports into the environment of a hook.
 ///
 /// It exists to be asserted disjoint from [`USER_INTENT_GIT_ENVIRONMENT`], and
-/// the test that asserts it is `tests/user-intent-environment.rs`. A name git
-/// hands every hook cannot be read as the user's intent: the value in the
+/// the test that asserts it is `tests/integration/user_intent_environment.rs`. A
+/// name git hands every hook cannot be read as the user's intent: the value in the
 /// environment came from git, not from the person, so a keep-list that held one
 /// of these names would let a hook aim a tool at the hook's own repository.
 ///

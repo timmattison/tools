@@ -302,7 +302,7 @@ impl Scratch {
     /// here: `checkout` reads everything after it as a pathspec, so
     /// `--detach -- <revision>` refuses the revisions that do exist. Pinned by
     /// `refuses_a_branch_whose_name_starts_with_a_dash_rather_than_scoring_a_replay_it_never_did`
-    /// in `grist`'s `tests/simulation.rs`.
+    /// in `grist`'s `tests/integration/simulation.rs`.
     ///
     /// # Errors
     ///

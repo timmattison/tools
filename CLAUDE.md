@@ -102,10 +102,10 @@ The `termbar` library provides:
   reaches it through `/dev/tty` whatever standard output points at. A test that
   compares a laid-out block against a golden therefore passes in a wide window
   and fails in a narrow one, which is the same class of defect as a test that
-  compares painted output against plain text. `src/grind/tests/cli.rs` states
-  the width on every run it builds, and
-  `src/grind/tests/controlling-terminal.rs` holds the rule itself against a
-  pseudo-terminal of a size it chose.
+  compares painted output against plain text.
+  `src/grind/tests/integration/cli.rs` states the width on every run it builds,
+  and `src/grind/tests/integration/controlling_terminal.rs` holds the rule
+  itself against a pseudo-terminal of a size it chose.
 - Progress bar width calculation that adapts to terminal size
 - Pre-built progress bar styles (copy, verify, batch, hash)
 - Escape function for template braces in filenames
@@ -732,8 +732,9 @@ nothing is reported, so a stale entry fails too. The list holds eight entries:
   writes the entry command into the bytes of its entry write.
 - `src/altscreen/src/lib.rs`, `CSI ?1049 h` — its unit tests expect the exact
   entry bytes.
-- `src/krt/tests/terminal.rs`, `CSI ?1049 h` — the pty tests of `krt` search the
-  output for the entry sequence. They write to no user terminal.
+- `src/krt/tests/integration/terminal.rs`, `CSI ?1049 h` — the pty tests of
+  `krt` search the output for the entry sequence. They write to no user
+  terminal.
 - `src/termstate/src/tests.rs`, `CSI ?1049 h` — the tests of the emulator feed
   it the entry sequence as data. They write to no user terminal.
 - `src/termstate/src/tests.rs`, `CSI ?47 h` — two tests of the emulator feed it
@@ -1082,7 +1083,7 @@ terminal again and again, and that read never returns. `faulte tui` ran at 100%
 CPU after its terminal closed. A thread of `faulte` now looks for `POLLHUP` on
 standard input each second, and it ends the view. A full-screen tool that moves
 to `stopsignals` needs a test that closes its terminal.
-`src/faulte/tests/tui-signals.rs` holds such tests.
+`src/faulte/tests/integration/tui_signals.rs` holds such tests.
 
 `krt` records, thus its run must outlive the terminal. Its keys arrive on a
 thread of their own (`src/krt/src/keyboard.rs`), and that thread asks `poll(2)`
@@ -1394,7 +1395,7 @@ This is not hypothetical. `cwt`'s integration tests silently lost `unsafe_code` 
 #![warn(clippy::pedantic)]
 ```
 
-A target that legitimately needs a lint relaxed says so at the site, with a reason (`src/bm/tests/cli.rs`):
+A target that legitimately needs a lint relaxed says so at the site, with a reason (`src/bm/tests/integration/main.rs`):
 
 ```rust
 #![allow(
@@ -1464,7 +1465,9 @@ minutes (issue #967).
 
 Issue #967 moved the tests of ten packages. For a build of the tests of these
 packages, the change decreased the target directory from 3.69 GB to 1.82 GB, and
-the executables above 5 MB from 2.95 GB to 1.08 GB.
+the executables above 5 MB from 2.95 GB to 1.08 GB. Issue #971 moved the tests of
+the other 32 packages, which decreased the test targets of this workspace from
+165 to 71.
 
 ### Usage
 
@@ -1498,6 +1501,8 @@ The test files of a package were separate processes before. Now all of their
 tests run as threads of one process. A test that changes or fills a part of the
 process changes its neighbors: an environment variable, the current directory,
 the global `rayon` pool, a registry in a `static`, or the table of open files.
+A test that measures the whole process, for example with a global allocator that
+counts, also reads the work of its neighbors.
 
 Run such a test in a process of its own. `gitscratch::testing::run_child_half`
 starts the test binary again on that one test, and the child calls `child_ran`
@@ -1522,7 +1527,8 @@ fn it_drops_each_lock_of_the_process() {
 
 The first argument is the full path of the test, with its module. If the path
 matches no test, `run_child_half` gives an error. Never use `--test-threads=1`
-as the repair.
+as the repair. `childenv` has no dependencies on purpose, thus its tests use a
+copy of this helper, `src/childenv/tests/integration/child.rs`.
 
 ### Guards Enforcing This
 
@@ -1532,9 +1538,9 @@ as the repair.
   on a binary that holds a test. The guard reads the targets from
   `cargo metadata`, and it reads the module tree through the crate `modtree`, as
   `workit audit` does.
-- `ALLOWED_SPLIT_TESTS` in that file names each package that still has more than
-  one test target, with the issue that moves its tests. An entry whose package
-  has one target fails too. Never add an entry for a new package.
+- `ALLOWED_SPLIT_TESTS` in that file excuses a package that has more than one
+  test target. The list is empty since issue #971. An entry whose package has one
+  target fails too. Never add an entry for a new package.
 
 ### What the Guard Does Not Prove
 

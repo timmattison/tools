@@ -34,6 +34,8 @@ libc.workspace = true
 stopsignals.workspace = true
 
 [dev-dependencies]
+# Runs the test of the memory budget in a process of its own.
+gitscratch = { workspace = true, features = ["testing"] }
 # Starts `faulte tui` on a pseudo-terminal, because the view needs a terminal.
 portable-pty.workspace = true
 shellquote.workspace = true

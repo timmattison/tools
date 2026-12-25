@@ -70,7 +70,7 @@ notify = "8.2"
 # system libgit2 puts its version-pinned Homebrew Cellar path in the build
 # cache, and each Homebrew upgrade then stops the link. The default ssh and
 # https transports are off, because no crate clones or fetches, and ssh links
-# the Homebrew OpenSSL dylib. Held by src/gitrdun/tests/vendored-libgit2.rs.
+# the Homebrew OpenSSL dylib. Held by src/gitrdun/tests/integration/vendored_libgit2.rs.
 git2 = { version = "0.21", default-features = false, features = ["vendored-libgit2"] }
 gix = "0.83"
 
@@ -281,7 +281,7 @@ windows-sys = { version = "0.60", features = [
 # src/msgs/frontend/package.json pins @tauri-apps/api to ~2.9 and
 # @tauri-apps/plugin-dialog to ~2.6, because the Tauri CLI refuses a build
 # when a crate and its npm package differ in the minor version.
-# src/msgs/tests/tauri-versions.rs holds that rule.
+# src/msgs/tests/integration/tauri_versions.rs holds that rule.
 #
 # Remove the pins and the two npm pins when a stable dioxus-desktop uses
 # wry >= 0.54.

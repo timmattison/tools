@@ -70,51 +70,10 @@ pub struct AllowedPackage {
     pub reason: &'static str,
 }
 
-impl AllowedPackage {
-    /// An entry that issue #971 removes.
-    const fn issue_971(package: &'static str) -> Self {
-        Self {
-            package,
-            reason: "issue #971 moves its tests into one target",
-        }
-    }
-}
-
 /// The packages of this workspace that can have more than one test target.
-pub const ALLOWED_SPLIT_TESTS: &[AllowedPackage] = &[
-    AllowedPackage::issue_971("bm"),
-    AllowedPackage::issue_971("childenv"),
-    AllowedPackage::issue_971("claude-transcript"),
-    AllowedPackage::issue_971("crap"),
-    AllowedPackage::issue_971("drun"),
-    AllowedPackage::issue_971("faulte"),
-    AllowedPackage::issue_971("ff"),
-    AllowedPackage::issue_971("gitnuke"),
-    AllowedPackage::issue_971("gitrdun"),
-    AllowedPackage::issue_971("glance"),
-    AllowedPackage::issue_971("grind"),
-    AllowedPackage::issue_971("grist"),
-    AllowedPackage::issue_971("httpfile"),
-    AllowedPackage::issue_971("ic"),
-    AllowedPackage::issue_971("install-bin"),
-    AllowedPackage::issue_971("krt"),
-    AllowedPackage::issue_971("lg"),
-    AllowedPackage::issue_971("msgs"),
-    AllowedPackage::issue_971("nle"),
-    AllowedPackage::issue_971("nodenuke"),
-    AllowedPackage::issue_971("op-cache"),
-    AllowedPackage::issue_971("popstop"),
-    AllowedPackage::issue_971("prcp"),
-    AllowedPackage::issue_971("prgz"),
-    AllowedPackage::issue_971("sidecar"),
-    AllowedPackage::issue_971("sirn"),
-    AllowedPackage::issue_971("symfix"),
-    AllowedPackage::issue_971("wb"),
-    AllowedPackage::issue_971("whyslow"),
-    AllowedPackage::issue_971("wn"),
-    AllowedPackage::issue_971("workit"),
-    AllowedPackage::issue_971("zth"),
-];
+///
+/// Issue #971 removed the last entry. Never add an entry for a new package.
+pub const ALLOWED_SPLIT_TESTS: &[AllowedPackage] = &[];
 
 /// Everything that can stop the audit from reaching a verdict.
 ///

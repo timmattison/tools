@@ -249,7 +249,7 @@ fn run(args: &Args, console: &Console) -> Result<Conflicts> {
     // environment states in `COLUMNS` wins, and the ioctl answers when the
     // environment states none. That is the rule POSIX gives the variable, and
     // it is what lets a wrapper report the terminal it holds and lets a test
-    // state a width of its own. `tests/controlling-terminal.rs` holds that rule
+    // state a width of its own. `tests/integration/controlling_terminal.rs` holds that rule
     // against a pseudo-terminal of a size it chose.
     console
         .verdict(&report.render_within(&conflicts, usize::from(TerminalWidth::get_or_default())));
