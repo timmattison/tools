@@ -1117,8 +1117,9 @@ The rules of a reload:
 - **The watch starts before the look at the files**, at the start and after each
   reload. Thus no change between the two gets lost.
 - **The folder can go away and come back.** The editor also watches the nearest
-  directory above `<dir>` that exists. Thus a clean build does not stop the hot
-  reload, and `<dir>` can be absent when the editor starts.
+  directory above `<dir>` that exists. For a link, it also watches the nearest
+  directory above its target. Thus a clean build does not stop the hot reload,
+  and `<dir>` can be absent when the editor starts.
 - **A reload touches only the plugins whose files changed.** Each other plugin
   keeps its instance and its log.
 - **Among the development folders, the names of the present manifests count.** If

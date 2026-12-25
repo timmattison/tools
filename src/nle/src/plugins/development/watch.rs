@@ -26,6 +26,10 @@ const QUIET: Duration = Duration::from_millis(200);
 /// one with the log of a program, does not stop the hot reload.
 const LONGEST_SERIES: Duration = Duration::from_secs(2);
 
+/// The most links that the walk to a folder follows. It is the limit of Linux,
+/// thus a link to itself does not stop the start of the watch.
+const MOST_LINKS: usize = 40;
+
 /// A watch of the development folders. It ends when the value goes away.
 pub struct FolderWatch {
     folders: Vec<PathBuf>,
@@ -108,15 +112,14 @@ fn watcher(folder: &Path, changes: &Sender<()>) -> notify::Result<RecommendedWat
             events.send_replace(());
         }
     })?;
-    // The watch of the folder ends when the folder goes away, thus the nearest
-    // directory above it tells of a new one. It comes first, thus no new folder
-    // falls between the two.
-    let above = folder.ancestors().skip(1).find(|above| above.is_dir());
-    let above = above.map(|above| (above, RecursiveMode::NonRecursive));
-    for (path, mode) in above
-        .into_iter()
-        .chain([(folder, RecursiveMode::Recursive)])
-    {
+    // The watch of the folder ends when the folder goes away, thus the
+    // directories above it tell of a new one. They come first, thus no new
+    // folder falls between the two.
+    let above = directories_above(folder);
+    let above = above
+        .iter()
+        .map(|above| (above.as_path(), RecursiveMode::NonRecursive));
+    for (path, mode) in above.chain([(folder, RecursiveMode::Recursive)]) {
         if !path.is_dir() {
             continue;
         }
@@ -131,6 +134,38 @@ fn watcher(folder: &Path, changes: &Sender<()>) -> notify::Result<RecommendedWat
         }
     }
     Ok(watcher)
+}
+
+/// The directories that tell of a new `folder`: the nearest directory above it
+/// that exists, and, when a link is on the way to it, also the nearest
+/// directory above the target of that link.
+fn directories_above(folder: &Path) -> Vec<PathBuf> {
+    let mut directories = Vec::new();
+    let mut path = folder.to_path_buf();
+    for _ in 0..MOST_LINKS {
+        let Some(nearest) = path.ancestors().skip(1).find(|above| above.is_dir()) else {
+            break;
+        };
+        let nearest = nearest.to_path_buf();
+        if !directories.contains(&nearest) {
+            directories.push(nearest.clone());
+        }
+        // The first part of the path below that directory can be a link with no
+        // directory at its target.
+        let Ok(below) = path.strip_prefix(&nearest) else {
+            break;
+        };
+        let mut parts = below.components();
+        let Some(first) = parts.next() else {
+            break;
+        };
+        let Ok(target) = std::fs::read_link(nearest.join(first)) else {
+            break;
+        };
+        // A relative target starts at the directory that holds the link.
+        path = nearest.join(target).join(parts.as_path());
+    }
+    directories
 }
 
 /// Whether `error` tells of a file or a folder that does not exist.
