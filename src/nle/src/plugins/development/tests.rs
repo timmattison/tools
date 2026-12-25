@@ -2,6 +2,7 @@
 //! own, with copies of the example plugins.
 
 use std::fs;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::OnceLock;
 use std::time::Duration;
 
@@ -279,6 +280,51 @@ fn a_change_of_one_folder_does_not_load_the_other_folders_again() {
     );
     assert_ne!(log(&second[0]), log(&first[0]));
     assert_eq!(log(&second[1]), log(&first[1]));
+}
+
+/// The host function runs one time for each load of a component.
+#[test]
+fn a_change_of_one_folder_does_not_load_the_broken_files_of_a_different_folder_again() {
+    static LOADS: AtomicUsize = AtomicUsize::new(0);
+    let folders = Folders::new(&[("a", SPAN_FORM), ("b", EVENT_FORM)]);
+    let first = folders.load(&["a", "b"]);
+    fs::write(folders.path("a/plugin.wasm"), "not a component").expect("the component");
+    let broken = load_again(&first).expect("a change");
+    let reason = failure(&broken[0]);
+    assert!(
+        reason.contains("is not a usable WASM component"),
+        "{reason}"
+    );
+
+    folders.set_version("b", "0.2.0");
+    let second = reload(&broken, Limits::default(), || {
+        LOADS.fetch_add(1, Ordering::SeqCst);
+        Ok(host())
+    })
+    .expect("a change");
+    assert_eq!(
+        versions(&second),
+        some(&["time-dilation 0.1.0", "snap-to-grid 0.2.0"])
+    );
+    assert_eq!(log(&second[0]), log(&first[0]), "the old version stays");
+    assert_eq!(failure(&second[0]), reason, "the reason stays");
+    assert_eq!(LOADS.load(Ordering::SeqCst), 1, "only `b` loads");
+}
+
+/// The files of `a` do not change, but the cause of its failure is not in them.
+#[test]
+fn a_shared_name_at_the_start_goes_away_when_one_folder_gets_a_new_name() {
+    let folders = Folders::new(&[("a", SPAN_FORM), ("b", SPAN_FORM)]);
+    let shared = folders.load(&["a", "b"]);
+    assert_eq!(versions(&shared), [None, None]);
+
+    folders.set_name("b", "my-dilation");
+    let corrected = load_again(&shared).expect("a change");
+    assert_eq!(
+        versions(&corrected),
+        some(&["time-dilation 0.1.0", "my-dilation 0.1.0"])
+    );
+    assert!(corrected.iter().all(|folder| folder.failure.is_none()));
 }
 
 #[test]
