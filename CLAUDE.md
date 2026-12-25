@@ -1573,8 +1573,8 @@ line break fail the same check as a nested list.
 
 The index is Markdown, thus a commit that changes only `README.md` runs no
 Rust gate. The index block of `.husky/pre-commit` therefore runs
-`cargo test -p repo-guards --test tool_index_coverage` for each staged change
-of `README.md` or of a `src/<crate>/README.md`: an edit, a deletion, or a
+`cargo test -p repo-guards --test integration tool_index_coverage::` for each
+staged change of `README.md` or of a `src/<crate>/README.md`: an edit, a deletion, or a
 rename. The guard refuses an entry whose README is gone, so a commit that only
 deletes that file must run the guard too.
 
