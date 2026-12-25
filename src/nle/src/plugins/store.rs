@@ -149,13 +149,18 @@ impl PluginStore {
             .ok_or(InstallError::NoDirectory(NO_DATA_DIRECTORY))
     }
 
-    /// Loads each plugin of the directory and of the development folders on a
+    /// Loads each plugin of the directory and then of the development folders on a
     /// blocking thread, because the compile of a component takes time. Each call of
     /// a plugin gets `limits`.
     ///
     /// `old` is what the last load gave for the development folders, for plugins
     /// with the same `limits`. A folder whose files do not load keeps its old
     /// plugin. With no old folder, each plugin loads again.
+    ///
+    /// A panic during the load of the plugins directory is the problem of the
+    /// answer, and the development folders still load. A panic during the load of
+    /// the development folders is the failure of each of them. The installed
+    /// plugins and the old development plugins stay.
     pub async fn load(
         &self,
         limits: PluginLimits,
@@ -166,39 +171,44 @@ impl PluginStore {
             ..InstalledPlugins::default()
         };
         let directory = self.directory.clone();
-        let folders = self.development.clone();
         let host = self.host;
-        crate::commands::run_blocking(move || {
-            let installed = match directory {
-                Some(directory) => directory::load(&directory, limits.into(), host),
-                None => problem(NO_DATA_DIRECTORY.to_owned()),
-            };
-            Ok(InstalledPlugins {
-                development: development::load(&folders, &old, limits.into(), host),
-                ..installed
+        let installed = match directory {
+            Some(directory) => crate::commands::run_blocking(move || {
+                Ok(directory::load(&directory, limits.into(), host))
             })
+            .await
+            .unwrap_or_else(|error| problem(editor_bug(&error))),
+            None => problem(NO_DATA_DIRECTORY.to_owned()),
+        };
+        let folders = self.development.clone();
+        let kept = old.clone();
+        let development = crate::commands::run_blocking(move || {
+            Ok(development::load(&folders, &old, limits.into(), host))
         })
         .await
-        .unwrap_or_else(|error| problem(editor_bug(&error)))
+        .unwrap_or_else(|error| development::failed(&self.development, &kept, &editor_bug(&error)));
+        InstalledPlugins {
+            development,
+            ..installed
+        }
     }
 
     /// Loads the `old` development folders again when the files of one of them
     /// changed. The answer is `None` when no file changed. Each other rule is the
-    /// one of [`Self::load`].
+    /// one of [`Self::load`]. Thus a panic is the failure of each folder, and the
+    /// old plugins stay.
     pub async fn reload_development(
         &self,
         limits: PluginLimits,
         old: Vec<DevelopmentFolder>,
     ) -> Option<Vec<DevelopmentFolder>> {
         let host = self.host;
-        let mut kept = old.clone();
+        let kept = old.clone();
         crate::commands::run_blocking(move || Ok(development::reload(&old, limits.into(), host)))
             .await
             .unwrap_or_else(|error| {
-                for folder in &mut kept {
-                    folder.failure = Some(editor_bug(&error));
-                }
-                Some(kept)
+                let folders: Vec<PathBuf> = kept.iter().map(|old| old.folder.clone()).collect();
+                Some(development::failed(&folders, &kept, &editor_bug(&error)))
             })
     }
 }

@@ -157,6 +157,29 @@ pub(super) fn reload(
     changed.then(|| load_read(read, old, limits, host))
 }
 
+/// The answer for the `folders` when their load stopped before it gave a result.
+/// Each folder keeps its `old` plugin and shows `reason`. The next look loads the
+/// files of each folder again.
+pub(super) fn failed(
+    folders: &[PathBuf],
+    old: &[DevelopmentFolder],
+    reason: &str,
+) -> Vec<DevelopmentFolder> {
+    folders
+        .iter()
+        .map(|folder| {
+            let old = of_folder(old, folder);
+            DevelopmentFolder {
+                folder: folder.clone(),
+                plugin: old.and_then(|old| old.plugin.clone()),
+                failure: Some(reason.to_owned()),
+                contents: None,
+                loaded_from: old.and_then(|old| old.loaded_from.clone()),
+            }
+        })
+        .collect()
+}
+
 /// Loads the plugin of each folder of `read`, by the rules of [`load`].
 fn load_read(
     read: Vec<(PathBuf, Look)>,
