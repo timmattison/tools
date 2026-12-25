@@ -6,6 +6,9 @@ edition.workspace = true
 [dependencies]
 childenv.workspace = true
 glob.workspace = true
+# The module tree of each test target and of each binary, which the guard of the
+# test targets reads.
+modtree.workspace = true
 # `span-locations` gives the line of a wait that is too short.
 proc-macro2 = { workspace = true, features = ["span-locations"] }
 pulldown-cmark.workspace = true

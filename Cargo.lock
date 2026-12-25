@@ -10574,6 +10574,7 @@ dependencies = [
  "childenv",
  "gitscratch",
  "glob",
+ "modtree",
  "proc-macro2",
  "pulldown-cmark",
  "serde_json",

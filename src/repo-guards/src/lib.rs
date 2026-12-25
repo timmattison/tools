@@ -28,6 +28,7 @@ pub mod doc_placement;
 pub mod git_env_sweep;
 pub mod op_wall;
 pub mod target_lints;
+pub mod test_targets;
 pub mod tool_index;
 pub mod trippy_wall;
 pub mod wait_bounds;
