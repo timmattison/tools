@@ -869,3 +869,96 @@ fn the_form_shows_only_the_fields_of_its_kind() {
         assert_eq!(field_labels(&panel.html()), expected, "{kind}");
     }
 }
+
+#[test]
+fn the_fields_of_each_kind_make_its_highlight() {
+    let [rows, boxed, arrow] = HIGHLIGHTS;
+    let red = RED.to_css();
+    for (kind, values, highlight) in [
+        ("rows", vec!["5", "10"], rows),
+        ("box", vec!["2", "6", "4", "30", red.as_str()], boxed),
+        ("arrow", vec!["3", "12", "up", red.as_str()], arrow),
+    ] {
+        let mut panel = Panel::open();
+        let fields = panel.select_kind(kind);
+        assert_eq!(fields.len(), values.len(), "{kind}");
+        for (field, value) in fields.into_iter().zip(values) {
+            panel.type_into(field, value);
+        }
+        panel.type_into(panel.field(START), "4");
+        panel.click(panel.add_button());
+        assert_eq!(panel.outcomes(), vec![Ok(())], "{kind}");
+        let added = panel.annotations.borrow()[0].content.shape.clone();
+        assert_eq!(added, AnnotationShape::Highlight { highlight });
+    }
+}
+
+#[test]
+fn a_bad_field_of_a_highlight_adds_nothing_and_sends_its_message() {
+    for (kind, field, value, message) in [
+        (
+            "rows",
+            0,
+            "x",
+            "the first row \"x\" is not a whole number from 0 to 65535",
+        ),
+        (
+            "rows",
+            1,
+            "-1",
+            "the last row \"-1\" is not a whole number from 0 to 65535",
+        ),
+        (
+            "box",
+            2,
+            "",
+            "the first column \"\" is not a whole number from 0 to 65535",
+        ),
+        (
+            "box",
+            3,
+            "1",
+            "the first column 2 is after the last column 1",
+        ),
+        ("arrow", 3, "red", "the color \"red\" is not #rrggbb"),
+    ] {
+        let mut panel = Panel::open();
+        let fields = panel.select_kind(kind);
+        panel.type_into(fields[field], value);
+        panel.type_into(panel.field(START), "4");
+        panel.click(panel.add_button());
+        assert_eq!(panel.outcomes(), vec![Err(format!("{FAILED}: {message}"))]);
+        assert!(panel.annotations.borrow().is_empty(), "{message}");
+    }
+}
+
+#[test]
+fn an_edit_of_a_highlight_changes_it_and_a_remove_deletes_it() {
+    let mut panel = Panel::open();
+    panel.apply(Edit::AddAnnotation {
+        annotation: highlight_marker(HIGHLIGHTS[0]),
+    });
+    let [edit, remove] = panel.newest_clicks[..] else {
+        panic!("the buttons Edit and Remove: {:?}", panel.newest_clicks)
+    };
+    panel.click(edit);
+    // The form of a text goes away, and the two fields of a row range come.
+    let [_, last_row] = panel.newest_inputs[..] else {
+        panic!("the fields of a row range: {:?}", panel.newest_inputs)
+    };
+    panel.type_into(last_row, "8");
+    panel.click(panel.add_button());
+    let changed = Highlight::Rows {
+        first_row: 5,
+        last_row: 8,
+    };
+    assert_eq!(
+        *panel.annotations.borrow(),
+        [highlight_marker(changed)],
+        "the save keeps the times and the fade"
+    );
+
+    panel.click(remove);
+    assert!(panel.annotations.borrow().is_empty());
+    assert_eq!(panel.outcomes(), vec![Ok(()), Ok(())]);
+}
