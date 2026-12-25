@@ -344,6 +344,35 @@ cp target/wasm32-wasip2/release/hide_input.wasm dist/hide-input/plugin.wasm
 cargo test
 ```
 
+## Try the plugin in the editor
+
+Start the editor with your plugin folder:
+
+```sh
+nle --plugin-dev dist/hide-input
+```
+
+The editor watches that folder. After each build, copy the files into it again.
+The editor then loads the new version and renders the project again, with no new
+start:
+
+```sh
+cargo build --release --target wasm32-wasip2
+cp plugin.json dist/hide-input/
+cp target/wasm32-wasip2/release/hide_input.wasm dist/hide-input/plugin.wasm
+```
+
+When the new version does not load, the editor keeps the last version that
+loaded. The **Plugins** section of the properties panel shows the reason, and
+**Show Log** shows what the plugin wrote.
+
+A plugin that is also installed is no problem: the plugin of `--plugin-dev` takes
+the place of the installed plugin with the same `name`. To work on more than one
+plugin, give the flag one time for each folder. Two of these folders with the
+same `name` do not load. [The README of the
+editor](../nle/README.md#develop-a-plugin-with---plugin-dev) gives all of the
+rules.
+
 ## Install
 
 Copy the plugin folder into the plugins directory of the editor:
@@ -362,7 +391,7 @@ cp -R dist/hide-input ~/.local/share/nle/plugins/
 A project names the filter, the analyzer, or the renderer by the kind
 `plugin:<name>`, for example `plugin:hide-input`.
 
-Then start the editor again, because it does not watch the directory.
+Then start the editor again, because it does not watch the plugins directory.
 The **Plugins** section of the properties panel shows each plugin that loaded,
 and each folder that did not load with the reason. The editor ignores a folder
 whose name starts with `.`. Two folders with the same `name` in `plugin.json` do

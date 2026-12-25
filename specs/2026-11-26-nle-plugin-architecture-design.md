@@ -1029,10 +1029,10 @@ A URL installs a plugin. It does not run one from the network.
    there with the limits of the user (issue #813, decision D-813-2). If the load
    fails, it refuses the install and deletes the temporary folder, and an old
    copy stays. Else it renames the temporary folder to the `name` of the plugin
-   in one step, and it loads all plugins again. Thus a crash in the middle of an
-   install leaves no half folder that loads. The file `source.json` beside the
-   manifest keeps the source URL and the SHA-256. If the user refuses, the
-   editor writes nothing.
+   in one step, and it loads all installed plugins again. Thus a crash in the
+   middle of an install leaves no half folder that loads. The file `source.json`
+   beside the manifest keeps the source URL and the SHA-256. If the user refuses,
+   the editor writes nothing.
 5. An update is a new install from the same URL, with the same confirmation.
    Before the rename, the editor renames the old folder to `.nle-old-<name>`.
    After the rename, it deletes the old folder. If the rename fails, it puts the
@@ -1090,15 +1090,46 @@ folders, with the next step.
 `nle --plugin-dev <dir>` loads the plugin in `<dir>` in addition to the
 installed plugins, and it watches `<dir>` with `notify`. The flag can occur
 more than one time. When the manifest or the component changes, the editor
-loads the plugin again and builds a new `FilterRegistry`. It gives the new
-registry to the editor, and it renders the preview again. If the new version
-fails to load, the editor keeps the old version and shows the error.
+loads the plugin again and builds the new registries of the filters, the
+analyzers, and the renderers. It gives the new registries to the editor, and it
+renders the preview again. If the new version fails to load, the editor keeps
+the old version and shows the error.
 
 A development folder takes the place of an installed plugin with the same
 `name`, and the plugin list shows that replacement. Thus an author can
 develop a new version of a plugin that is also installed. The rule of two
 folders with the same `name` applies inside the plugins directory, and among
 the development folders.
+
+The replacement needs a development plugin that loaded. If no version of it
+loaded, the installed plugin with that `name` stays in use, and the list shows
+the reason for the development folder.
+
+The rules of a reload:
+
+- **The files decide, not the notice of the system.** `notify` only starts a
+  look at the folder. The editor loads the plugin again only when the manifest or
+  the SHA-256 of the component changed. Thus a touch, a read, or a change of a
+  different file in the folder gives no reload and no new render.
+- **A reload waits for the end of a build.** It starts after 200 ms with no
+  change, and at most 2 s after the first change. A build writes a component in
+  many steps, and a load in the middle of them fails.
+- **The watch starts before the look at the files**, at the start and after each
+  reload. Thus no change between the two gets lost.
+- **The folder can go away and come back.** The editor also watches the nearest
+  directory above `<dir>` that exists. Thus a clean build does not stop the hot
+  reload, and `<dir>` can be absent when the editor starts.
+- **A reload touches only the plugins whose files changed.** Each other plugin
+  keeps its instance and its log.
+- **Among the development folders, the names of the present manifests count.** If
+  a change gives two folders the same `name`, the editor keeps the last version
+  of each plugin that ran, and each folder shows the error.
+- **A new set of limits drops the old versions.** An old version has the old
+  limits, thus **Apply Limits** loads only what the files hold. An install from a
+  URL keeps the old versions, because the limits stay.
+- **A reload and a load of all plugins do not run at the same time.**
+- **A folder that the editor cannot watch shows in the Plugins section**, with the
+  cause and the next step. The plugin of the folder still loads one time.
 
 The editor does not watch the plugins directory. Only the install flow of the
 editor writes there, and that flow loads the plugin that it installs.
@@ -1397,7 +1428,8 @@ The slice settled these points:
 - An `entry` that is `plugin.json` or `source.json` fails the install, because
   the component must not replace the manifest that the user accepted.
 - An install and a load of the plugins do not run at the same time. After an
-  install, the editor loads all plugins again, thus each log starts empty.
+  install, the editor loads all installed plugins again, thus each of their logs
+  starts empty.
 - The editor waits 60 s for a connection and for each next part of an answer. A
   download has no limit for its full time, because the user can cancel it.
 - The editor trusts only the public root certificates that are part of the
@@ -1415,6 +1447,8 @@ The slice settled these points:
 - A broken change keeps the old plugin and shows the error.
 - A development folder takes the place of an installed plugin with the same
   `name`, and the plugin list shows that replacement.
+- Two development folders with the same `name` both fail to load, and the error
+  names both folders.
 
 ### The 1.0.0 gate
 
