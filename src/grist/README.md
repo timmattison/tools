@@ -152,12 +152,12 @@ cargo build --release -p grist
 ```
 
 Most of the safety guarantees above belong to the shared harness, so that is
-where they are pinned. `gitscratch`'s `tests/safety.rs` holds nine of them —
-`rebase.updateRefs=false`, the pinned `rebase.backend=merge` that keeps it
-falsifiable on a developer who prefers the apply backend, the detached checkout,
-`rerere` recording nothing, no hook firing, the real working tree and index
-surviving untouched, both halves of teardown, and a replay neither hanging nor
-failing under commit signing — and every one has been watched to fail: break the
+where they are pinned. `gitscratch`'s `tests/integration/safety.rs` holds nine
+of them — `rebase.updateRefs=false`, the pinned `rebase.backend=merge` that keeps
+it falsifiable on a developer who prefers the apply backend, the detached
+checkout, `rerere` recording nothing, no hook firing, the real working tree and
+index surviving untouched, both halves of teardown, and a replay neither hanging
+nor failing under commit signing — and every one has been watched to fail: break the
 guard, confirm that specific test goes red for the stated reason, put it back. A
 guard nobody has ever seen fail is indistinguishable from one that is quietly
 broken, since both report green forever.
@@ -169,11 +169,11 @@ see: that a full simulation, composed the way `grist` composes it —
 `check_out_detached` → `replay_rebase` → `squash_into`, once per branch of every
 ordering — leaves every real branch ref where it found it. The composition is
 `grist`'s, and so is the detach it depends on, even though the harness now spells
-that checkout. `gitscratch`'s own `tests/safety.rs` writes its checkout out by
-hand rather than calling `check_out_detached`, because that detach is one of the
-guards under test and a guard read through the code it guards proves nothing —
-so a `check_out_detached` that lost `--detach` leaves every `gitscratch` test
-green and reddens this one. Watched, not assumed: the mutation reddens
+that checkout. `gitscratch`'s own `tests/integration/safety.rs` writes its
+checkout out by hand rather than calling `check_out_detached`, because that detach
+is one of the guards under test and a guard read through the code it guards proves
+nothing — so a `check_out_detached` that lost `--detach` leaves every `gitscratch`
+test green and reddens this one. Watched, not assumed: the mutation reddens
 `a_full_simulation_never_moves_real_branch_refs` here and two more `grist`
 tests, and nothing in `gitscratch`.
 
