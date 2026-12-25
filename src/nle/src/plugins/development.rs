@@ -36,8 +36,10 @@ pub struct DevelopmentFolder {
     /// The reason why the files that are in the folder now do not load. The
     /// `plugin` is then an old version.
     pub failure: Option<String>,
-    /// What the files held at the last load.
+    /// What the files held at the last look.
     contents: Contents,
+    /// What the files held when `plugin` loaded.
+    loaded_from: Option<Contents>,
 }
 
 /// What the files of a plugin folder hold. Two equal values give the same plugin.
@@ -75,7 +77,8 @@ impl Contents {
 ///
 /// `old` is what the last load gave, for plugins with the same `limits`:
 ///
-/// - A plugin whose files did not change does not load again, thus its log stays.
+/// - A plugin does not load again while its files hold what it loaded from, thus its
+///   log stays. This is also true after a failure, for example a shared name.
 /// - A folder whose files do not load keeps its old plugin, and the reason shows.
 ///
 /// When two folders have the same plugin name, neither of the new versions loads.
@@ -146,13 +149,14 @@ fn load_read(
     read.into_iter()
         .zip(outcomes)
         .map(|((folder, contents), outcome)| {
-            let (plugin, failure) = match outcome {
-                Ok(plugin) => (Some(plugin), None),
+            let (plugin, loaded_from, failure) = match outcome {
+                Ok(plugin) => (Some(plugin), Some(contents.clone()), None),
                 Err(reason) => {
-                    let kept = of_folder(old, &folder)
-                        .and_then(|old| old.plugin.clone())
-                        .filter(|plugin| !taken.contains(plugin.manifest.name()));
-                    (kept, Some(reason))
+                    let (plugin, loaded_from) = of_folder(old, &folder)
+                        .and_then(|old| Some((old.plugin.clone()?, old.loaded_from.clone()?)))
+                        .filter(|(plugin, _)| !taken.contains(plugin.manifest.name()))
+                        .unzip();
+                    (plugin, loaded_from, Some(reason))
                 }
             };
             DevelopmentFolder {
@@ -160,6 +164,7 @@ fn load_read(
                 plugin,
                 failure,
                 contents,
+                loaded_from,
             }
         })
         .collect()
@@ -170,14 +175,14 @@ fn of_folder<'o>(old: &'o [DevelopmentFolder], folder: &Path) -> Option<&'o Deve
     old.iter().find(|old| old.folder == folder)
 }
 
-/// The plugin that the last load of `folder` gave for the same `contents`.
+/// The plugin of `folder`, when it loaded from the same `contents`.
 fn unchanged<'o>(
     old: &'o [DevelopmentFolder],
     folder: &Path,
     contents: &Contents,
 ) -> Option<&'o LoadedPlugin> {
     of_folder(old, folder)
-        .filter(|old| old.failure.is_none() && old.contents == *contents)?
+        .filter(|old| old.loaded_from.as_ref() == Some(contents))?
         .plugin
         .as_ref()
 }
