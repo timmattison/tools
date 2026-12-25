@@ -29,11 +29,11 @@ fn ask(files: &[(&str, &str)]) -> Result<bool, Error> {
 }
 
 /// Writes `content` below a new directory, and gives the files of the module
-/// tree of its `main.rs`, relative to that directory.
+/// tree of its `main.rs`, relative to that directory and sorted as text.
 fn reached(content: &[(&str, &str)]) -> Vec<String> {
     let temp = tree(content);
     let root = temp.path().canonicalize().expect("the directory is there");
-    files(&root.join("main.rs"))
+    let mut reached: Vec<String> = files(&root.join("main.rs"))
         .expect("the tree is complete")
         .iter()
         .map(|file| {
@@ -42,7 +42,9 @@ fn reached(content: &[(&str, &str)]) -> Vec<String> {
                 .to_string_lossy()
                 .into_owned()
         })
-        .collect()
+        .collect();
+    reached.sort();
+    reached
 }
 
 /// Asserts that the tree `files` holds a test.
