@@ -370,7 +370,29 @@ impl LoadError {
     /// busy machine.
     #[must_use]
     pub fn can_go_away(&self) -> bool {
-        false
+        match self {
+            Self::Manifest(_) => false,
+            Self::Plugin { problem, .. } => match problem.as_ref() {
+                LoadProblem::Read { .. } => true,
+                LoadProblem::Start { failure, .. } => match failure {
+                    CallFailure::Deadline { .. }
+                    | CallFailure::Thread(_)
+                    | CallFailure::HostPanic => true,
+                    CallFailure::Answer(_)
+                    | CallFailure::Trap(_)
+                    | CallFailure::Fuel { .. }
+                    | CallFailure::Memory { .. }
+                    | CallFailure::Data { .. }
+                    | CallFailure::Exit
+                    | CallFailure::Runtime(_) => false,
+                },
+                LoadProblem::Component { .. }
+                | LoadProblem::NoExport { .. }
+                | LoadProblem::ApiVersion { .. }
+                | LoadProblem::Import(_)
+                | LoadProblem::Interface(_) => false,
+            },
+        }
     }
 }
 

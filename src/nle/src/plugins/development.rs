@@ -8,12 +8,12 @@
 
 use std::path::{Path, PathBuf};
 
-use nle_plugins::{Limits, PluginFolder, PluginName};
+use nle_plugins::{ComponentFile, Limits, PluginFolder, PluginName};
 use sha2::{Digest, Sha256};
 
 use super::directory::refuse_a_shared_name;
 use super::store::HostFn;
-use super::{load_folder, LoadedPlugin};
+use super::{load_component, LoadedPlugin};
 
 #[cfg(test)]
 mod tests;
@@ -36,13 +36,15 @@ pub struct DevelopmentFolder {
     /// The reason why the files that are in the folder now do not load. The
     /// `plugin` is then an old version.
     pub failure: Option<String>,
-    /// What the files held at the last look.
-    contents: Contents,
+    /// What the files held at the last look. It is `None` when the next look
+    /// must load the files again, whatever they hold.
+    contents: Option<Contents>,
     /// What the files held when `plugin` loaded.
     loaded_from: Option<Contents>,
 }
 
-/// What the files of a plugin folder hold. Two equal values give the same plugin.
+/// What the files of a plugin folder hold. Two equal values give the same
+/// plugin, unless a load fails for a cause that is not in the files.
 #[derive(Clone, PartialEq)]
 struct Contents {
     /// The folder with its manifest, or the reason why the manifest is not usable.
@@ -52,24 +54,61 @@ struct Contents {
     component: Option<Result<[u8; 32], String>>,
 }
 
-impl Contents {
-    /// Reads the files of `folder`.
-    fn of(folder: &Path) -> Self {
+/// One look at the files of a plugin folder.
+struct Look {
+    /// What the files held.
+    contents: Contents,
+    /// The component for the load, or the reason why no component is there to
+    /// load.
+    component: Result<ComponentFile, String>,
+}
+
+impl Look {
+    /// Reads the files of `folder`, each one time.
+    fn at(folder: &Path) -> Self {
         let manifest = PluginFolder::open(folder).map_err(|error| error.to_string());
-        let component = manifest.as_ref().ok().map(|opened| {
-            let path = opened.component().map_err(|error| error.to_string())?;
-            let bytes = std::fs::read(path).map_err(|error| error.to_string())?;
-            Ok(Sha256::digest(bytes).into())
+        let component = match &manifest {
+            Ok(opened) => opened.read_component().map_err(|error| error.to_string()),
+            Err(reason) => Err(reason.clone()),
+        };
+        let hash = manifest.is_ok().then(|| {
+            component
+                .as_ref()
+                .map(|file| Sha256::digest(file.bytes()).into())
+                .map_err(String::clone)
         });
         Self {
-            manifest,
+            contents: Contents {
+                manifest,
+                component: hash,
+            },
             component,
         }
     }
+}
 
+impl Contents {
     /// The name of the plugin, when the manifest is usable.
     fn name(&self) -> Option<&PluginName> {
         Some(self.manifest.as_ref().ok()?.manifest().name())
+    }
+}
+
+/// Why the plugin of a folder did not load.
+struct Failure {
+    /// The text that the editor shows.
+    reason: String,
+    /// Whether the same files can load at a later time.
+    can_go_away: bool,
+}
+
+/// A failure that stays until the files change.
+impl From<String> for Failure {
+    fn from(reason: String) -> Self {
+        Self {
+            reason,
+            can_go_away: false,
+        }
     }
 }
 
@@ -80,6 +119,7 @@ impl Contents {
 /// - A plugin does not load again while its files hold what it loaded from, thus its
 ///   log stays. This is also true after a failure, for example a shared name.
 /// - A folder whose files do not load keeps its old plugin, and the reason shows.
+/// - The load uses the bytes of the component that gave its SHA-256.
 ///
 /// When two folders have the same plugin name, neither of the new versions loads.
 /// Each folder with a valid manifest counts, also when its component is absent or
@@ -92,51 +132,58 @@ pub(super) fn load(
 ) -> Vec<DevelopmentFolder> {
     let read = folders
         .iter()
-        .map(|folder| (folder.clone(), Contents::of(folder)))
+        .map(|folder| (folder.clone(), Look::at(folder)))
         .collect();
     load_read(read, old, limits, host)
 }
 
 /// Loads the `old` folders again when the files of one of them changed, by the
-/// rules of [`load`]. The answer is `None` when no file changed.
+/// rules of [`load`]. A folder also loads again when its last load failed for a
+/// cause that is not in the files. The answer is `None` when no file changed and
+/// no folder has such a failure.
 pub(super) fn reload(
     old: &[DevelopmentFolder],
     limits: Limits,
     host: HostFn,
 ) -> Option<Vec<DevelopmentFolder>> {
-    let read: Vec<(PathBuf, Contents)> = old
+    let read: Vec<(PathBuf, Look)> = old
         .iter()
-        .map(|old| (old.folder.clone(), Contents::of(&old.folder)))
+        .map(|old| (old.folder.clone(), Look::at(&old.folder)))
         .collect();
     let changed = old
         .iter()
         .zip(&read)
-        .any(|(old, (_, contents))| old.contents != *contents);
+        .any(|(old, (_, look))| old.contents.as_ref() != Some(&look.contents));
     changed.then(|| load_read(read, old, limits, host))
 }
 
 /// Loads the plugin of each folder of `read`, by the rules of [`load`].
 fn load_read(
-    read: Vec<(PathBuf, Contents)>,
+    read: Vec<(PathBuf, Look)>,
     old: &[DevelopmentFolder],
     limits: Limits,
     host: HostFn,
 ) -> Vec<DevelopmentFolder> {
-    let outcomes: Vec<Result<LoadedPlugin, String>> = read
+    let outcomes: Vec<Result<LoadedPlugin, Failure>> = read
         .iter()
-        .map(|(folder, contents)| {
+        .map(|(folder, look)| {
+            let contents = &look.contents;
             let opened = contents.manifest.as_ref().map_err(String::clone)?;
             let name = opened.manifest().name();
             let same = read
                 .iter()
-                .filter(|(_, other)| other.name() == Some(name))
+                .filter(|(_, other)| other.contents.name() == Some(name))
                 .map(|(folder, _)| folder.display().to_string());
             refuse_a_shared_name(name, same, GIVE_EACH_ITS_NAME)?;
             if let Some(plugin) = unchanged(old, folder, contents) {
                 return Ok(plugin.clone());
             }
+            let component = look.component.as_ref().map_err(String::clone)?;
             let host = host().map_err(ToString::to_string)?;
-            load_folder(host, opened, limits).map_err(|error| error.to_string())
+            load_component(host, opened.manifest(), component, limits).map_err(|error| Failure {
+                can_go_away: error.can_go_away(),
+                reason: error.to_string(),
+            })
         })
         .collect();
     // A plugin that loads takes its name from an old version in a different
@@ -148,10 +195,11 @@ fn load_read(
         .collect();
     read.into_iter()
         .zip(outcomes)
-        .map(|((folder, contents), outcome)| {
+        .map(|((folder, look), outcome)| {
+            let can_go_away = outcome.as_ref().is_err_and(|failure| failure.can_go_away);
             let (plugin, loaded_from, failure) = match outcome {
-                Ok(plugin) => (Some(plugin), Some(contents.clone()), None),
-                Err(reason) => {
+                Ok(plugin) => (Some(plugin), Some(look.contents.clone()), None),
+                Err(Failure { reason, .. }) => {
                     let (plugin, loaded_from) = of_folder(old, &folder)
                         .and_then(|old| Some((old.plugin.clone()?, old.loaded_from.clone()?)))
                         .filter(|(plugin, _)| !taken.contains(plugin.manifest.name()))
@@ -163,7 +211,7 @@ fn load_read(
                 folder,
                 plugin,
                 failure,
-                contents,
+                contents: (!can_go_away).then_some(look.contents),
                 loaded_from,
             }
         })

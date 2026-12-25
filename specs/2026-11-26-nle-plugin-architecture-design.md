@@ -1110,7 +1110,10 @@ The rules of a reload:
 - **The files decide, not the notice of the system.** `notify` only starts a
   look at the folder. The editor loads the plugin again only when the manifest or
   the SHA-256 of the component changed. Thus a touch, a read, or a change of a
-  different file in the folder gives no reload and no new render.
+  different file in the folder gives no reload and no new render. There is one
+  exception. A load can fail for a cause that is not in the files, for example the
+  time limit of a call on a busy machine. The next notice starts such a load
+  again. The editor loads the same bytes that gave the SHA-256.
 - **A reload waits for the end of a build.** It starts after 200 ms with no
   change, and at most 2 s after the first change. A build writes a component in
   many steps, and a load in the middle of them fails.
