@@ -12,9 +12,6 @@
 // Core Audio exists on macOS only.
 #![cfg(target_os = "macos")]
 
-#[path = "shared/device-turn.rs"]
-mod device_turn;
-
 use std::env;
 use std::io::Read;
 use std::os::unix::process::ExitStatusExt;
@@ -22,7 +19,7 @@ use std::process::{Child, ExitStatus, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use device_turn::DeviceTurn;
+use crate::shared::device_turn::DeviceTurn;
 use popstop::output::{OutputUnit, Render};
 use popstop::signal::SampleRate;
 
@@ -31,7 +28,7 @@ use popstop::signal::SampleRate;
 const HELPER_VARIABLE: &str = "POPSTOP_RENDER_PANIC_HELPER";
 
 /// The name of the helper test.
-const HELPER_TEST_NAME: &str = "render_panic_helper_plays_a_renderer_that_panics";
+const HELPER_TEST_NAME: &str = "render_panic::render_panic_helper_plays_a_renderer_that_panics";
 
 /// The message of the panic in the renderer of the helper.
 const PANIC_MESSAGE: &str = "the renderer of the helper panics on purpose";

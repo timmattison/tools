@@ -1,17 +1,14 @@
 //! The turn at the audio device lets one test at a time open the device.
 //!
-//! The turn is shared code of the test targets of popstop (see
-//! `shared/device-turn.rs`). These tests prove it here, once, and not in each
-//! target that includes it.
-
-#[path = "shared/device-turn.rs"]
-mod device_turn;
+//! The turn is shared code of the test modules of popstop (see
+//! `shared/device_turn.rs`). These tests prove it here, once, and not in each
+//! module that uses it.
 
 use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
-use device_turn::DeviceTurn;
+use crate::shared::device_turn::DeviceTurn;
 
 /// The quiet time in which a second turn must not begin.
 ///

@@ -17,9 +17,6 @@
 // popstop plays audio on macOS only.
 #![cfg(target_os = "macos")]
 
-#[path = "shared/device-turn.rs"]
-mod device_turn;
-
 use std::ffi::{c_void, OsStr, OsString};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read, Write};
@@ -32,7 +29,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use device_turn::DeviceTurn;
+use crate::shared::device_turn::DeviceTurn;
 use gitscratch::testing::executable::write_executable;
 use popstop::background::{CHILD_FLAG, HANDSHAKE_BOUND};
 use popstop::handshake::Handshake;

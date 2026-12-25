@@ -9,15 +9,12 @@
 // Core Audio exists on macOS only.
 #![cfg(target_os = "macos")]
 
-#[path = "shared/device-turn.rs"]
-mod device_turn;
-
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use device_turn::DeviceTurn;
+use crate::shared::device_turn::DeviceTurn;
 use popstop::output::{default_output_device_name, default_output_sample_rate, OutputUnit, Render};
 use popstop::signal::{KeepaliveSignal, SampleRate, RAMP_DURATION};
 

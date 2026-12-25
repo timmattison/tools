@@ -1,9 +1,9 @@
 //! A fill of the keepalive signal allocates nothing.
 //!
 //! The real-time audio thread calls `fill`, and an allocation on that thread
-//! can block it. This binary replaces the global allocator with one that
-//! counts allocations. A global allocator applies to the whole binary, so the
-//! test has a binary of its own.
+//! can block it. This module replaces the global allocator with one that
+//! counts allocations. A global allocator applies to the whole test binary,
+//! thus the allocator counts only the thread that measures.
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;

@@ -28,7 +28,7 @@ use popstop::lock::{acquire, current_holder, HolderRecord, Mode, StartTime, Stat
 const HELPER_DIR_VARIABLE: &str = "POPSTOP_LOCK_KILL_HELPER_DIR";
 
 /// The name of the helper test.
-const HELPER_TEST_NAME: &str = "lock_kill_helper_holds_the_lock_until_killed";
+const HELPER_TEST_NAME: &str = "lock_kill::lock_kill_helper_holds_the_lock_until_killed";
 
 /// The text that the helper writes to stdout after it holds the lock.
 const LOCKED_MARKER: &str = "POPSTOP-HELPER-LOCKED";

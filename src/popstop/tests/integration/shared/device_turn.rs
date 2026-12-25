@@ -12,9 +12,6 @@
 //! orders the threads of one test binary and the test binaries of other cargo
 //! runs alike. The kernel releases the lock when the process ends for any
 //! cause, thus a test that crashed holds no turn.
-//!
-//! Each test target that opens the device includes this file with `#[path]`,
-//! so one copy of the code serves all of them.
 
 use std::fs::{File, OpenOptions, TryLockError};
 use std::path::PathBuf;
