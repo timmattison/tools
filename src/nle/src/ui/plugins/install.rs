@@ -82,15 +82,18 @@ impl Plugins {
         spawn(async move {
             let outcome = store.install(*download, limits).await;
             let installed = outcome.is_ok();
-            self.step.set(Step::Idle);
-            if installed {
-                self.installed.set(None);
-            }
             let outcome = outcome.map_err(|error| error.to_string());
             report(on_result, INSTALL_FAILED_PREFIX, outcome);
-            if installed {
-                self.load().await;
+            if !installed {
+                self.step.set(Step::Idle);
+                return;
             }
+            // A reload that runs gives its plugins first, thus none of them gets
+            // lost. The step stays until then, thus no other load starts.
+            let turn = self.take_turn().await;
+            self.step.set(Step::Idle);
+            let old = self.clear();
+            self.load_in(turn, old).await;
         });
     }
 

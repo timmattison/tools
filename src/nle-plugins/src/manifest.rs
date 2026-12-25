@@ -7,7 +7,7 @@ use std::path::{Component, Path, PathBuf};
 use serde_json::{Map, Value};
 use unicode_width::UnicodeWidthChar;
 
-use crate::error::{ManifestError, OptionError};
+use crate::error::{LoadError, LoadProblem, ManifestError, OptionError};
 use crate::fields::{json_type, Fields};
 use crate::options::{parse_options, typed_options, DeclaredOption, OptionEntry};
 
@@ -261,8 +261,9 @@ impl fmt::Display for PluginType {
     }
 }
 
-/// A manifest that obeys the rules.
-#[derive(Debug, Clone)]
+/// A manifest that obeys the rules. Two manifests are equal when each field is
+/// equal, thus a change of the layout of the file is no change.
+#[derive(Debug, Clone, PartialEq)]
 pub struct Manifest {
     name: PluginName,
     version: semver::Version,
@@ -407,9 +408,31 @@ fn read_manifest(file: &Path) -> Result<String, ManifestError> {
     }
 }
 
+/// The component of a plugin folder, as its file held it at one moment. An
+/// editor that compares these bytes can then load the same bytes, also when a
+/// build writes the file again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ComponentFile {
+    path: PathBuf,
+    bytes: Vec<u8>,
+}
+
+impl ComponentFile {
+    /// The bytes of the file.
+    #[must_use]
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+
+    /// The canonical path of the file.
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
 /// A plugin folder whose manifest obeys the rules. [`PluginFolder::component`]
 /// checks the file that `entry` gives.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct PluginFolder {
     manifest: Manifest,
     folder: PathBuf,
@@ -478,5 +501,23 @@ impl PluginFolder {
             ));
         }
         Ok(component)
+    }
+
+    /// Reads the component one time.
+    ///
+    /// # Errors
+    ///
+    /// Gives a [`LoadError`] when `entry` does not give a regular file inside
+    /// the folder, or when the file cannot be read.
+    pub fn read_component(&self) -> Result<ComponentFile, LoadError> {
+        let path = self.component()?;
+        match std::fs::read(&path) {
+            Ok(bytes) => Ok(ComponentFile { path, bytes }),
+            Err(source) => Err(LoadError::Plugin {
+                plugin: self.manifest.name().clone(),
+                version: self.manifest.version().clone(),
+                problem: Box::new(LoadProblem::Read { path, source }),
+            }),
+        }
     }
 }

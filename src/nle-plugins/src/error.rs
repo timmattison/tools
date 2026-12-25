@@ -364,6 +364,38 @@ pub enum LoadError {
     },
 }
 
+impl LoadError {
+    /// Whether the same files can load at a later time. This is true when the
+    /// cause of the error is not in the files, for example a time limit on a
+    /// busy machine.
+    #[must_use]
+    pub fn can_go_away(&self) -> bool {
+        match self {
+            Self::Manifest(_) => false,
+            Self::Plugin { problem, .. } => match problem.as_ref() {
+                LoadProblem::Read { .. } => true,
+                LoadProblem::Start { failure, .. } => match failure {
+                    CallFailure::Deadline { .. }
+                    | CallFailure::Thread(_)
+                    | CallFailure::HostPanic => true,
+                    CallFailure::Answer(_)
+                    | CallFailure::Trap(_)
+                    | CallFailure::Fuel { .. }
+                    | CallFailure::Memory { .. }
+                    | CallFailure::Data { .. }
+                    | CallFailure::Exit
+                    | CallFailure::Runtime(_) => false,
+                },
+                LoadProblem::Component { .. }
+                | LoadProblem::NoExport { .. }
+                | LoadProblem::ApiVersion { .. }
+                | LoadProblem::Import(_)
+                | LoadProblem::Interface(_) => false,
+            },
+        }
+    }
+}
+
 /// The reason why the host of the plugins does not start.
 #[derive(Debug, thiserror::Error)]
 pub enum HostError {

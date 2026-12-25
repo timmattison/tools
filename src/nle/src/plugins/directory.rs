@@ -8,6 +8,7 @@ use std::{fs, io};
 
 use nle_plugins::{Host, HostError, Limits, PluginFolder, PluginName};
 
+use super::development::DevelopmentFolder;
 use super::{install, load_folder, LoadedPlugin, PluginWork};
 use crate::analysis::AnalyzerRegistry;
 use crate::pipeline::FilterRegistry;
@@ -21,6 +22,10 @@ mod tests;
 /// colon, thus a plugin never takes the place of a built-in filter.
 pub(crate) const KIND_PREFIX: &str = "plugin:";
 
+/// The next step for two folders of the plugins directory with one plugin name.
+const KEEP_ONE: &str = "Keep one of them, or give each plugin its own `name` in plugin.json. Then \
+     start the editor again.";
+
 /// The plugins directory below the data directory of the user.
 const PLUGINS_DIRECTORY: [&str; 2] = ["nle", "plugins"];
 
@@ -33,11 +38,15 @@ pub struct FailedFolder {
     pub reason: String,
 }
 
-/// What a load of the plugins directory gave.
+/// What a load of the plugins directory gave, and what each development folder
+/// gave.
 #[derive(Clone, Default)]
 pub struct InstalledPlugins {
-    /// Each plugin that loaded, in the order of the folder names.
+    /// Each plugin of the directory that loaded, in the order of the folder names.
+    /// [`Self::active`] gives the plugins that the editor runs.
     pub loaded: Vec<LoadedPlugin>,
+    /// Each development folder, in the order of the flags.
+    pub development: Vec<DevelopmentFolder>,
     /// Each folder that did not load, in the order of the folder names.
     pub failed: Vec<FailedFolder>,
     /// The reason why the editor cannot read the directory itself.
@@ -45,12 +54,45 @@ pub struct InstalledPlugins {
 }
 
 impl InstalledPlugins {
+    /// The plugins that the editor runs: the plugin of each development folder,
+    /// and then each of [`Self::not_replaced`]. No two of them have the same name.
+    pub fn active(&self) -> impl Iterator<Item = &LoadedPlugin> {
+        self.in_development().chain(self.not_replaced())
+    }
+
+    /// Each plugin of the directory whose place no plugin of a development folder
+    /// takes.
+    pub fn not_replaced(&self) -> impl Iterator<Item = &LoadedPlugin> {
+        self.loaded.iter().filter(|installed| {
+            let name = installed.manifest.name();
+            !self
+                .in_development()
+                .any(|plugin| plugin.manifest.name() == name)
+        })
+    }
+
+    /// The plugin of each development folder that has one.
+    fn in_development(&self) -> impl Iterator<Item = &LoadedPlugin> {
+        let folders = self.development.iter();
+        folders.filter_map(|folder| folder.plugin.as_ref())
+    }
+
+    /// The plugin of the directory whose place `development`, the plugin of a
+    /// development folder, takes.
+    #[must_use]
+    pub fn replaced_by(&self, development: &LoadedPlugin) -> Option<&LoadedPlugin> {
+        let name = development.manifest.name();
+        self.loaded
+            .iter()
+            .find(|plugin| plugin.manifest.name() == name)
+    }
+
     /// A registry with each filter that ships with the app, and each filter
     /// plugin under its [`kind`].
     #[must_use]
     pub fn registry(&self) -> FilterRegistry {
         let mut registry = crate::filters::registry();
-        for plugin in &self.loaded {
+        for plugin in self.active() {
             if let PluginWork::Filter(filter) = &plugin.work {
                 filter.register(&mut registry, kind(plugin.manifest.name()));
             }
@@ -62,7 +104,7 @@ impl InstalledPlugins {
     #[must_use]
     pub fn analyzers(&self) -> AnalyzerRegistry {
         let mut registry = AnalyzerRegistry::new();
-        for plugin in &self.loaded {
+        for plugin in self.active() {
             if let PluginWork::Analyzer(analyzer) = &plugin.work {
                 registry.register(kind(plugin.manifest.name()), Arc::clone(analyzer));
             }
@@ -74,7 +116,7 @@ impl InstalledPlugins {
     #[must_use]
     pub fn renderers(&self) -> RendererRegistry {
         let mut registry = RendererRegistry::new();
-        for plugin in &self.loaded {
+        for plugin in self.active() {
             if let PluginWork::Renderer(renderer) = &plugin.work {
                 registry.register(kind(plugin.manifest.name()), Arc::clone(renderer));
             }
@@ -190,7 +232,12 @@ pub fn load<'h>(
     // the same answer.
     let host = LazyCell::new(host);
     for (path, folder) in &opened {
-        let outcome = refuse_a_shared_name(&opened, folder).and_then(|()| {
+        let name = folder.manifest().name();
+        let same = opened
+            .iter()
+            .filter(|(_, other)| other.manifest().name() == name)
+            .map(|(path, _)| folder_name(path));
+        let outcome = refuse_a_shared_name(name, same, KEEP_ONE).and_then(|()| {
             let host = (*host).map_err(ToString::to_string)?;
             load_folder(host, folder, limits).map_err(|error| error.to_string())
         });
@@ -220,23 +267,19 @@ pub(super) fn plugin_folders(directory: &Path) -> io::Result<Vec<PathBuf>> {
     Ok(folders)
 }
 
-/// Refuses `folder` when more than one of the `opened` folders has its plugin
-/// name. The reason names each of them.
-fn refuse_a_shared_name(
-    opened: &[(PathBuf, PluginFolder)],
-    folder: &PluginFolder,
+/// Refuses the plugin `name` when more than one folder has it. `folders` gives the
+/// name of each such folder for a person to read, and `next_step` comes after the
+/// fact.
+pub(super) fn refuse_a_shared_name(
+    name: &PluginName,
+    folders: impl Iterator<Item = String>,
+    next_step: &str,
 ) -> Result<(), String> {
-    let name = folder.manifest().name();
-    let mut same: Vec<String> = opened
-        .iter()
-        .filter(|(_, other)| other.manifest().name() == name)
-        .map(|(path, _)| format!("`{}`", folder_name(path)))
-        .collect();
+    let mut same: Vec<String> = folders.map(|folder| format!("`{folder}`")).collect();
     match same.pop() {
         Some(last) if !same.is_empty() => Err(format!(
             "the folders {} and {last} have the same plugin name `{name}`, thus none of them \
-             loads. Keep one of them, or give each plugin its own `name` in plugin.json. Then \
-             start the editor again.",
+             loads. {next_step}",
             same.join(", ")
         )),
         _ => Ok(()),

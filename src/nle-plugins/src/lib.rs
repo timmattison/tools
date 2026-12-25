@@ -62,7 +62,7 @@ pub use error::{
 };
 pub use host::{Host, API_VERSION};
 pub use log::{LogLine, LogSource, PluginLog, CALL_LOG_BYTES, PLUGIN_LOG_BYTES};
-pub use manifest::{Manifest, PluginFolder, PluginName, PluginType};
+pub use manifest::{ComponentFile, Manifest, PluginFolder, PluginName, PluginType};
 pub use options::{DeclaredOption, OptionEntry, OptionKey, OptionType, OptionValue};
 pub use plugin::{
     AnalyzerPlugin, FilterPlugin, InPlaceFilterPlugin, Plugin, PreparedRenderer, RendererPlugin,

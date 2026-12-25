@@ -8,12 +8,19 @@
 //! the start code of a plugin runs to its limit. A change of the limits and an
 //! install load the plugins again. After each load, the editor of the open
 //! document gets the new filters and the new renderers.
+//!
+//! A change of the files of a development folder loads the plugin of that folder,
+//! and each development plugin whose last load failed for a cause that is not in
+//! its files. The old plugins stay during that load, and also after it when the
+//! new files do not load.
 
+use std::path::Path;
 use std::slice;
 use std::sync::Arc;
 
 use dioxus::prelude::*;
 use nle_plugins::{LogSource, Manifest, PluginLog};
+use tokio::sync::{Mutex, OwnedMutexGuard};
 
 use super::history::keep_keys_in_field;
 use super::plugin_form::PluginList;
@@ -21,8 +28,10 @@ use super::{report, Document};
 use crate::analysis::AnalyzerRegistry;
 use crate::error::NleError;
 use crate::pipeline::FilterRegistry;
+use crate::plugins::development::{DevelopmentFolder, FolderWatch};
 use crate::plugins::directory::{folder_name, InstalledPlugins};
 use crate::plugins::store::PluginStore;
+use crate::plugins::LoadedPlugin;
 use crate::renderers::RendererRegistry;
 use crate::settings::{PluginLimits, Settings};
 use crate::types::{AppliedRenderer, LoadedRecording};
@@ -36,6 +45,17 @@ const PLUGINS_HEADING: &str = "Plugins";
 const LOADING_PLUGINS: &str = "The plugins load now.";
 /// The text of the section when the plugins directory holds no plugin.
 const NO_PLUGIN: &str = "The directory holds no plugin.";
+/// The hint about the development folders.
+const DEVELOPMENT_HINT: &str = "The editor watches each development folder. After a change of the \
+     manifest or the component, it loads the plugin again.";
+/// The text before the path of a development folder.
+const DEVELOPMENT_FOLDER: &str = "Development folder:";
+/// The start of the text for a plugin in the place of an installed one. The
+/// version comes after it.
+const REPLACES: &str = "It takes the place of the installed plugin with the same name, version";
+/// The fact before the reason of a change that does not load.
+const KEEPS_OLD: &str = "The files in the folder do not load, thus the editor keeps the last \
+     version that loaded.";
 /// The fact after the name of a folder that did not load.
 const DID_NOT_LOAD: &str = "did not load";
 /// The text of the button that shows the log of a plugin.
@@ -68,6 +88,11 @@ pub(super) struct Plugins {
     limits: Signal<PluginLimits>,
     /// The step of the install from a URL.
     step: Signal<Step>,
+    /// The turn of a load. A load of all plugins and a load of the development
+    /// folders do not run together, thus an old result never replaces a new one.
+    turn: Signal<Arc<Mutex<()>>>,
+    /// The reason for each development folder whose watch failed.
+    unwatched: Signal<Vec<String>>,
 }
 
 /// The result of one load.
@@ -80,8 +105,8 @@ struct Installed {
     renderers: Arc<RendererRegistry>,
 }
 
-/// The plugins of `store`. The first render starts their load, and each call of
-/// a plugin gets `limits`.
+/// The plugins of `store`. The first render starts their load and the watch of the
+/// development folders. Each call of a plugin gets `limits`.
 pub(super) fn use_plugins(
     store: PluginStore,
     limits: PluginLimits,
@@ -93,8 +118,15 @@ pub(super) fn use_plugins(
         installed: use_signal(|| None),
         limits: use_signal(|| limits),
         step: use_signal(Step::default),
+        turn: use_signal(Arc::default),
+        unwatched: use_signal(Vec::new),
     };
-    use_hook(|| spawn(plugins.load()));
+    use_hook(|| {
+        spawn(plugins.load(Vec::new()));
+        if !plugins.store.peek().development().is_empty() {
+            spawn(plugins.follow_development());
+        }
+    });
     plugins
 }
 
@@ -126,14 +158,15 @@ impl Plugins {
         )
     }
 
-    /// The manifest of each plugin of the last load that belongs to `list`, in the
-    /// order of the folder names. There is none while a load runs. A component that calls this
-    /// function renders again at the end of a load.
+    /// The manifest of each plugin of the last load that belongs to `list`: those of
+    /// the development folders, and then the others in the order of the folder names.
+    /// There is none while a load runs. A component that calls this function renders
+    /// again at the end of a load.
     pub(super) fn manifests(self, list: PluginList) -> Vec<Manifest> {
         self.installed
             .read()
             .iter()
-            .flat_map(|installed| &installed.plugins.loaded)
+            .flat_map(|installed| installed.plugins.active())
             .map(|plugin| &plugin.manifest)
             .filter(|manifest| list.takes(manifest.plugin_type()))
             .cloned()
@@ -171,12 +204,30 @@ impl Plugins {
         self.is_loading() || matches!(*self.step.read(), Step::Installing)
     }
 
-    /// Loads the plugins, and gives their filters and their renderers to the editor
-    /// of the open document.
-    async fn load(mut self) {
+    /// Loads all plugins. A development folder whose files do not load keeps its
+    /// plugin of `old`, thus `old` must have the limits of now.
+    async fn load(self, old: Vec<DevelopmentFolder>) {
+        let turn = self.take_turn().await;
+        self.load_in(turn, old).await;
+    }
+
+    /// Does [`Self::load`] in a `turn` that the caller took.
+    async fn load_in(self, _turn: OwnedMutexGuard<()>, old: Vec<DevelopmentFolder>) {
         let store = self.store.peek().clone();
         let limits = *self.limits.peek();
-        let plugins = store.load(limits).await;
+        self.give(store.load(limits, old).await);
+    }
+
+    /// Waits for the end of each load that runs. The next load waits until the
+    /// answer goes away.
+    async fn take_turn(self) -> OwnedMutexGuard<()> {
+        let turn = Arc::clone(&self.turn.peek());
+        turn.lock_owned().await
+    }
+
+    /// Shows `plugins`, and gives their filters and their renderers to the editor of
+    /// the open document.
+    fn give(mut self, plugins: InstalledPlugins) {
         let renderers = Arc::new(plugins.renderers());
         // A write starts a render of each reader, thus it needs a document.
         if self.document.peek().is_some() {
@@ -195,6 +246,67 @@ impl Plugins {
         }));
     }
 
+    /// Takes the result of the last load away, thus the window shows that a load
+    /// runs. The answer is the development folders of that result.
+    fn clear(mut self) -> Vec<DevelopmentFolder> {
+        let last = self.installed.write().take();
+        last.map(|last| last.plugins.development)
+            .unwrap_or_default()
+    }
+
+    /// Loads the plugin of a development folder again after each change of its
+    /// files, until the window closes.
+    async fn follow_development(mut self) {
+        let mut watch = FolderWatch::new(self.store.peek().development().to_vec());
+        loop {
+            // The start of the watch comes before the look at the files, thus no
+            // change falls between the two.
+            let unwatched = watch.start().await;
+            if *self.unwatched.peek() != unwatched {
+                self.unwatched.set(unwatched);
+            }
+            self.reload_development().await;
+            watch.changed().await;
+        }
+    }
+
+    /// Loads the plugin of each development folder whose files changed since the
+    /// last load, or whose last load failed for a cause that is not in its files.
+    /// The plugins of now stay until the end of that load.
+    async fn reload_development(mut self) {
+        let _turn = self.take_turn().await;
+        let Some(old) = self.last_plugins() else {
+            // A load of all plugins waits for this turn, and it reads the files.
+            return;
+        };
+        let store = self.store.peek().clone();
+        let limits = *self.limits.peek();
+        let reload = store.reload_development(limits, old.development).await;
+        let (Some(development), Some(last)) = (reload, self.last_plugins()) else {
+            return;
+        };
+        let new = InstalledPlugins {
+            development,
+            ..last.clone()
+        };
+        if new.active().map(log_of).eq(last.active().map(log_of)) {
+            // Each plugin is the same one, thus no new render is necessary. Only
+            // the reasons are new.
+            if let Some(installed) = &mut *self.installed.write() {
+                installed.plugins = new;
+            }
+        } else {
+            self.give(new);
+        }
+    }
+
+    /// The plugins of the last load, or `None` while a load of all plugins runs or
+    /// waits.
+    fn last_plugins(self) -> Option<InstalledPlugins> {
+        let installed = self.installed.peek();
+        Some(installed.as_ref()?.plugins.clone())
+    }
+
     /// Saves `limits`, and loads the plugins again with them. When the save
     /// fails, the old limits stay.
     fn apply_limits(mut self, limits: PluginLimits) -> Result<(), String> {
@@ -206,10 +318,18 @@ impl Plugins {
             .save_settings(&settings)
             .map_err(|error| error.to_string())?;
         self.limits.set(limits);
-        self.installed.set(None);
-        spawn(self.load());
+        // An old version of a development plugin has the old limits, thus the load
+        // gets none.
+        self.clear();
+        spawn(self.load(Vec::new()));
         Ok(())
     }
+}
+
+/// The log of `plugin`. Each load makes a new log, thus two equal logs are of one
+/// load.
+fn log_of(plugin: &LoadedPlugin) -> &PluginLog {
+    &plugin.log
 }
 
 /// The Plugins section. `on_result` gets the outcome of each Apply Limits, of
@@ -229,6 +349,12 @@ pub(super) fn PluginsPanel(
                     "The editor loads each plugin folder of {directory} when it starts."
                 }
             }
+            if !store.development().is_empty() {
+                p { class: "edit-hint", {DEVELOPMENT_HINT} }
+            }
+            for problem in plugins.unwatched.read().iter() {
+                p { class: "plugin-failure plugin-text", role: "status", "{problem}" }
+            }
             match plugins.installed.read().as_ref() {
                 None => rsx! {
                     p { class: "edit-hint", role: "status", {LOADING_PLUGINS} }
@@ -241,8 +367,8 @@ pub(super) fn PluginsPanel(
     }
 }
 
-/// One row for each plugin that loaded, then one row for each folder that did
-/// not load.
+/// One row for each development folder, one row for each other plugin that the
+/// editor runs, and then one row for each folder that did not load.
 fn installed_rows(installed: &InstalledPlugins) -> Element {
     let empty = installed.loaded.is_empty() && installed.failed.is_empty();
     rsx! {
@@ -252,41 +378,92 @@ fn installed_rows(installed: &InstalledPlugins) -> Element {
             p { class: "edit-hint", {NO_PLUGIN} }
         }
         div {
-            for plugin in &installed.loaded {
-                PluginRow {
-                    key: "{plugin.manifest.name()}",
-                    name: plugin.manifest.name().to_string(),
-                    facts: format!("{}, {}", plugin.manifest.version(), plugin.manifest.plugin_type()),
-                    description: plugin.manifest.description().to_owned(),
-                    log: plugin.log.clone(),
-                }
+            for folder in &installed.development {
+                // The path is the key, thus an open log stays open after a reload.
+                div { key: "{folder.folder.display()}", {development_row(installed, folder)} }
+            }
+        }
+        div {
+            for plugin in installed.not_replaced() {
+                div { key: "{plugin.manifest.name()}", {plugin_row(plugin, rsx! {})} }
             }
         }
         div {
             for failed in &installed.failed {
-                div {
-                    key: "{failed.folder.display()}",
-                    class: "plugin",
-                    title: "{failed.folder.display()}",
-                    span { class: "plugin-name", "{folder_name(&failed.folder)}" }
-                    span { class: "plugin-facts", {DID_NOT_LOAD} }
-                    p { class: "plugin-failure plugin-text", "{failed.reason}" }
-                }
+                div { key: "{failed.folder.display()}", {failed_row(&failed.folder, &failed.reason, rsx! {})} }
             }
         }
     }
 }
 
+/// The row of a development `folder`: its plugin with the path, the installed
+/// plugin whose place it takes, and the reason of a change that did not load. A
+/// folder with no plugin has the row of a folder that did not load, with the path.
+fn development_row(installed: &InstalledPlugins, folder: &DevelopmentFolder) -> Element {
+    let failure = folder.failure.as_deref();
+    let path = rsx! {
+        p { class: "edit-hint plugin-text", "{DEVELOPMENT_FOLDER} {folder.folder.display()}" }
+    };
+    let Some(plugin) = &folder.plugin else {
+        return failed_row(&folder.folder, failure.unwrap_or_default(), path);
+    };
+    let replaced = installed.replaced_by(plugin);
+    let replaced = replaced.map(|replaced| replaced.manifest.version().to_string());
+    let notes = rsx! {
+        {path}
+        if let Some(version) = replaced {
+            p { class: "edit-hint", "{REPLACES} {version}." }
+        }
+        if let Some(failure) = failure {
+            p { class: "plugin-failure plugin-text", role: "status", "{KEEPS_OLD} {failure}" }
+        }
+    };
+    plugin_row(plugin, notes)
+}
+
+/// The row of `plugin`, with `notes` below its description.
+fn plugin_row(plugin: &LoadedPlugin, notes: Element) -> Element {
+    let manifest = &plugin.manifest;
+    rsx! {
+        PluginRow {
+            name: manifest.name().to_string(),
+            facts: format!("{}, {}", manifest.version(), manifest.plugin_type()),
+            description: manifest.description().to_owned(),
+            log: plugin.log.clone(),
+            {notes}
+        }
+    }
+}
+
+/// The row of a `folder` that did not load, with `notes` above the `reason`.
+fn failed_row(folder: &Path, reason: &str, notes: Element) -> Element {
+    rsx! {
+        div { class: "plugin", title: "{folder.display()}",
+            span { class: "plugin-name", "{folder_name(folder)}" }
+            span { class: "plugin-facts", {DID_NOT_LOAD} }
+            {notes}
+            p { class: "plugin-failure plugin-text", "{reason}" }
+        }
+    }
+}
+
 /// The row of one plugin: its name, its version and its type (`facts`), its
-/// description, and the button that shows its log.
+/// description, `children`, and the button that shows its log.
 #[component]
-fn PluginRow(name: String, facts: String, description: String, log: PluginLog) -> Element {
+fn PluginRow(
+    name: String,
+    facts: String,
+    description: String,
+    log: PluginLog,
+    children: Element,
+) -> Element {
     let mut open = use_signal(|| false);
     rsx! {
         div { class: "plugin",
             span { class: "plugin-name", "{name}" }
             span { class: "plugin-facts", "{facts}" }
             p { class: "plugin-text", "{description}" }
+            {children}
             button {
                 aria_expanded: "{open}",
                 onclick: move |_| open.toggle(),

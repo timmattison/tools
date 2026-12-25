@@ -9,7 +9,9 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use nle_plugins::{abi, Host, Limits, LoadError, Manifest, Plugin, PluginFolder, PluginLog};
+use nle_plugins::{
+    abi, ComponentFile, Host, Limits, LoadError, Manifest, Plugin, PluginFolder, PluginLog,
+};
 
 use crate::analysis::{Analysis, AnalyzerFn, Metric};
 use crate::pipeline::{
@@ -19,6 +21,7 @@ use crate::pipeline::{
 use crate::renderers::{recent_input, FrameView, RendererFn};
 use crate::types::{Event, EventType, FilterKind, FilterOptions};
 
+pub mod development;
 pub mod directory;
 #[cfg(test)]
 pub(crate) mod fixtures;
@@ -104,12 +107,27 @@ fn load_folder(
     folder: &PluginFolder,
     limits: Limits,
 ) -> Result<LoadedPlugin, LoadError> {
-    let plugin = host.load_folder(folder, limits)?;
-    Ok(LoadedPlugin {
+    host.load_folder(folder, limits).map(loaded)
+}
+
+/// Loads the plugin of `manifest` from the bytes of `component`, which the
+/// caller read before. Each call of the plugin gets `limits`.
+fn load_component(
+    host: &Host,
+    manifest: &Manifest,
+    component: &ComponentFile,
+    limits: Limits,
+) -> Result<LoadedPlugin, LoadError> {
+    host.load_read(manifest, component, limits).map(loaded)
+}
+
+/// What the editor keeps of `plugin`.
+fn loaded(plugin: Plugin) -> LoadedPlugin {
+    LoadedPlugin {
         manifest: plugin.manifest().clone(),
         log: plugin.log().clone(),
         work: work(plugin),
-    })
+    }
 }
 
 /// The function that calls `plugin`.
