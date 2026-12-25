@@ -9,7 +9,7 @@
 //! `__CRAP_FORK_AT__` wire protocol together, which the in-crate unit tests
 //! cannot reach because `run_resume` calls `exit`.
 
-mod common;
+use crate::common;
 
 use std::fs;
 use std::path::Path;

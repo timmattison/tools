@@ -85,7 +85,6 @@ pub const ALLOWED_SPLIT_TESTS: &[AllowedPackage] = &[
     AllowedPackage::issue_971("bm"),
     AllowedPackage::issue_971("childenv"),
     AllowedPackage::issue_971("claude-transcript"),
-    AllowedPackage::issue_971("crap"),
     AllowedPackage::issue_971("faulte"),
     AllowedPackage::issue_971("gitnuke"),
     AllowedPackage::issue_971("gitrdun"),

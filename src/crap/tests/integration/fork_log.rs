@@ -5,7 +5,7 @@
 //! `common::crap_command`), so the log lands in a temporary directory and
 //! never in the real data directory.
 
-mod common;
+use crate::common;
 
 use std::fs;
 use std::path::{Path, PathBuf};

@@ -6,7 +6,7 @@
 //! CLI parsing, validation, and output formatting together — the glue that the
 //! in-crate unit tests cannot reach because `run_here` calls `exit`.
 
-mod common;
+use crate::common;
 
 use std::fs;
 use std::process::Output;

@@ -4,7 +4,7 @@
 //! id, with each compaction undone. The tests build realistic transcripts in a
 //! throwaway `HOME`, run `crap`, and read what it printed and wrote.
 
-mod common;
+use crate::common;
 
 use std::collections::HashMap;
 use std::fs;

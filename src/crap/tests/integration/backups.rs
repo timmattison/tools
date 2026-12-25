@@ -5,7 +5,7 @@
 //! siblings, the other accounts. A backup is a directory
 //! `home/claude-backups/<user>-<host>-dot-claude/projects/<folder>/<id>.jsonl`.
 
-mod common;
+use crate::common;
 
 use std::fs;
 use std::path::{Path, PathBuf};
