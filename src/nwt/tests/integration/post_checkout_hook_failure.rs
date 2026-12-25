@@ -20,12 +20,12 @@
 //! bits make executable.
 #![cfg(unix)]
 
-mod support;
-
 use std::path::{Path, PathBuf};
 use std::process::Output;
 
-use support::{git_stdout, init_repo, install_post_checkout_hook, nanos, nwt_command, run_git};
+use crate::support::{
+    git_stdout, init_repo, install_post_checkout_hook, nanos, nwt_command, run_git,
+};
 
 /// The exit code `nwt` returns when git does not make the worktree.
 const WORKTREE_FAILED: i32 = 7;

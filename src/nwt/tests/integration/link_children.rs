@@ -10,17 +10,15 @@
 //! binary through `support::nwt_command`, and reads the new worktree and the
 //! output of the run.
 
-mod support;
-
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Output;
 
-use gitscratch::testing::DetachedGitDirRepo;
-use support::{
+use crate::support::{
     commit, container, git_failure_stderr, git_stdout, init_repo, make_child, nanos, nwt_command,
     run_git, write_file, CHILD_FILE, IGNORE_FILE,
 };
+use gitscratch::testing::DetachedGitDirRepo;
 use tempfile::TempDir;
 
 /// The first child of the container, as the issue names it.
@@ -586,7 +584,7 @@ impl Drop for WritableAgain {
 fn a_link_that_fails_gives_a_warning_that_quiet_keeps() {
     let (temp, repo) = container(&[IGNORE_VIAL_QMK], &[VIAL_QMK]);
     let hooks = TempDir::new().expect("create the hooks directory");
-    support::install_post_checkout_hook(&repo, hooks.path(), READ_ONLY_HOOK);
+    crate::support::install_post_checkout_hook(&repo, hooks.path(), READ_ONLY_HOOK);
     let main = main_worktree(&repo);
     let branch = unique_branch("read-only");
     let _writable = WritableAgain(temp.path().join(WORKTREES_DIR_NAME).join(&branch));
@@ -820,7 +818,7 @@ fn file_hook_body() -> String {
 fn container_with_hook(body: &str) -> (TempDir, TempDir, PathBuf) {
     let (temp, repo) = container(&[IGNORE_VIAL], &[VIAL]);
     let hooks = TempDir::new().expect("create the hooks directory");
-    support::install_post_checkout_hook(&repo, hooks.path(), body);
+    crate::support::install_post_checkout_hook(&repo, hooks.path(), body);
     (temp, hooks, repo)
 }
 
@@ -894,7 +892,7 @@ fn a_broken_symlink_from_a_post_checkout_hook_stays_and_one_line_says_so() {
         shellquote::shell_quote(missing.to_str().expect("utf-8 target path"))
     );
     let hooks = TempDir::new().expect("create the hooks directory");
-    support::install_post_checkout_hook(&repo, hooks.path(), &body);
+    crate::support::install_post_checkout_hook(&repo, hooks.path(), &body);
     let branch = unique_branch("hook-broken-link");
 
     let run = successful_run(&temp, &repo, &branch, &[], None);
@@ -982,7 +980,7 @@ fn a_git_that_gives_no_answer_gives_a_warning_that_quiet_keeps() {
         shellquote::shell_quote(missing.to_str().expect("utf-8 git directory path"))
     );
     let hooks = TempDir::new().expect("create the hooks directory");
-    support::install_post_checkout_hook(&repo, hooks.path(), &body);
+    crate::support::install_post_checkout_hook(&repo, hooks.path(), &body);
 
     for extra in [&[NO_COPY_ENV][..], &[NO_COPY_ENV, QUIET][..]] {
         let branch = unique_branch("no-answer");
@@ -990,7 +988,7 @@ fn a_git_that_gives_no_answer_gives_a_warning_that_quiet_keeps() {
         let run = successful_run(&temp, &repo, &branch, extra, None);
 
         assert_not_there(&run.worktree, VIAL);
-        let git_error = support::git_failure_stderr(
+        let git_error = crate::support::git_failure_stderr(
             &run.worktree,
             &["check-ignore", "-q", "--", &format!("./{VIAL}")],
         );
@@ -1412,7 +1410,7 @@ fn a_forced_removal_of_the_worktree_keeps_the_child() {
     let (temp, repo) = container(&[IGNORE_VIAL], &[VIAL]);
     let child = give_the_child_work(&repo);
     let head_before = git_stdout(&child, &["rev-parse", "HEAD"]);
-    let before = support::snapshot(&child);
+    let before = crate::support::snapshot(&child);
     for path in [
         CHILD_FILE,
         CHILD_NESTED_FILE,
@@ -1451,7 +1449,7 @@ fn a_forced_removal_of_the_worktree_keeps_the_child() {
         "{} must be gone after the removal",
         run.worktree.display()
     );
-    let changed = support::difference(&before, &support::snapshot(&child));
+    let changed = crate::support::difference(&before, &crate::support::snapshot(&child));
     assert!(
         changed.is_empty(),
         "the removal of the worktree changed {} path(s) of the child {}:\n{}",

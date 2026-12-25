@@ -20,15 +20,13 @@
 //! child process, with the hostile home on the child only, and names an ignored
 //! helper test.
 
-mod support;
-
 use std::env;
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use support::{init_repo, nanos, nwt_command, run_git};
+use crate::support::{init_repo, nanos, nwt_command, run_git};
 use tempfile::TempDir;
 
 /// The variable that names the home directory, for `nwt` and for git.
@@ -70,7 +68,7 @@ const BROKEN_NWT_CONFIG: &str = "[a host nwt configuration reached the run\n";
 const BROKEN_GIT_CONFIG: &str = "[a host git configuration reached the run\n";
 
 /// The name of the helper test that the hostile run starts.
-const HELPER_TEST_NAME: &str = "private_home_helper_runs_nwt_under_the_hostile_home";
+const HELPER_TEST_NAME: &str = "private_home::private_home_helper_runs_nwt_under_the_hostile_home";
 
 /// The variable that carries the repository to the helper. The helper does
 /// nothing when the variable is absent.

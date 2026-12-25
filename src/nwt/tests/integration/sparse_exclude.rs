@@ -11,12 +11,12 @@
 //! `heavy/sub/` (a directory below the heavy directory). The first two prove
 //! that the pattern is anchored at the root and matches a directory only.
 
-mod support;
-
 use std::path::{Path, PathBuf};
 use std::process::Output;
 
-use support::{clone_of, git_stdout, nanos, nwt_command, repo_with_files, run_git, write_file};
+use crate::support::{
+    clone_of, git_stdout, nanos, nwt_command, repo_with_files, run_git, write_file,
+};
 
 /// The directory the tests exclude.
 const HEAVY_DIR: &str = "heavy";
@@ -1104,7 +1104,7 @@ fn install_recording_hook(repo: &Path, hooks_dir: &Path, log: &Path) {
         "the log path goes into single quotes, so it cannot hold one: {log}"
     );
 
-    support::install_post_checkout_hook(
+    crate::support::install_post_checkout_hook(
         repo,
         hooks_dir,
         &format!(
@@ -1324,7 +1324,7 @@ impl FakeGit {
     /// A `PATH` value with the directory of the fake first, and the `PATH` of
     /// this test process after it. See [`support::path_with_first`].
     fn path_env(&self) -> std::ffi::OsString {
-        support::path_with_first(self.dir.path())
+        crate::support::path_with_first(self.dir.path())
     }
 }
 
@@ -1341,7 +1341,7 @@ impl FakeGit {
 #[test]
 #[should_panic(expected = "join the PATH value")]
 fn path_with_first_refuses_a_directory_that_holds_the_separator() {
-    let _ = support::path_with_first(Path::new("/nonexistent/holds:the-separator"));
+    let _ = crate::support::path_with_first(Path::new("/nonexistent/holds:the-separator"));
 }
 
 /// Run `nwt` in `repo` with `arguments`, without the `.env` copy and the hook
@@ -1631,7 +1631,7 @@ fn assert_failed_without_a_path(output: &Output) {
 
 /// A failed sparse step keeps a worktrees directory that already holds a
 /// worktree, and it keeps that worktree. This is the contract of
-/// `tests/failed-run-leaves-nothing.rs` for the sparse cleanup.
+/// `tests/integration/failed_run_leaves_nothing.rs` for the sparse cleanup.
 #[cfg(unix)]
 #[test]
 fn a_failed_sparse_step_keeps_a_worktrees_directory_that_holds_a_worktree() {
@@ -1788,7 +1788,7 @@ fn nothing_the_hook_step_writes_to_stdout_reaches_the_stdout_of_nwt() {
 
     let (_temp, repo) = repo_with_heavy_dir();
     let hooks = tempfile::TempDir::new().expect("create the hooks directory");
-    support::install_post_checkout_hook(&repo, hooks.path(), &format!("echo {HOOK_WORD}\n"));
+    crate::support::install_post_checkout_hook(&repo, hooks.path(), &format!("echo {HOOK_WORD}\n"));
     let fake = FakeGit::writing_stdout("hook", GIT_WORD);
     let branch = unique_branch("hook-stdout");
 
@@ -2067,7 +2067,7 @@ fn the_post_checkout_hook_finds_the_worktree_root_from_a_subdirectory() {
         "the log directory goes into single quotes, so it cannot hold one: {log_dir_text}"
     );
 
-    support::install_post_checkout_hook(
+    crate::support::install_post_checkout_hook(
         &repo,
         hooks.path(),
         &format!(

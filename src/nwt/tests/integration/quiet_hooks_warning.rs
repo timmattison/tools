@@ -9,9 +9,7 @@
 //! with `-q` against a repo whose `core.hooksPath` is missing and asserts the
 //! warning still reaches stderr.
 
-mod support;
-
-use support::{init_repo, nanos, nwt_command, run_git};
+use crate::support::{init_repo, nanos, nwt_command, run_git};
 
 #[test]
 fn ungated_worktree_warning_survives_quiet() {

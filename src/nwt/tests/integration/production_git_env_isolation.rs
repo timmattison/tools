@@ -1,7 +1,7 @@
 //! Pins that the `nwt` **binary** acts on the repository it was pointed at,
 //! whatever git the environment carries.
 //!
-//! `tests/git-env-isolation.rs` covers the shared test fixture. This file
+//! `tests/integration/git_env_isolation.rs` covers the shared test fixture. This file
 //! covers production: it runs the built binary, so every git child `nwt` spawns
 //! is measured, and a spawn that sheds nothing is caught here and nowhere else.
 //!
@@ -87,17 +87,13 @@
 //! Every variable below is set on the **child command**, and nothing here
 //! touches the environment of this process. Cargo runs the tests of one binary
 //! on parallel threads, so a process-wide variable would aim the git children
-//! of a sibling thread at this file's decoy. That is why this file may hold
-//! more than one test where `tests/git-env-isolation.rs`, which does mutate the
-//! process environment, holds exactly one.
-
-mod support;
+//! of a sibling thread at this file's decoy.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-use support::{
+use crate::support::{
     clone_of, container, difference, git_stdout, init_repo, nanos, nwt_command, repo_with_files,
     run_git, snapshot, write_file, Snapshot,
 };
@@ -400,7 +396,7 @@ fn a_sparse_run_leaves_the_repository_the_environment_names_untouched() {
         !log_text.contains('\''),
         "the log path goes into single quotes, so it cannot hold one: {log_text}"
     );
-    support::install_post_checkout_hook(
+    crate::support::install_post_checkout_hook(
         &source,
         hooks.path(),
         &format!("printf '%s\\n' \"$*\" >> '{log_text}'\n"),
@@ -870,7 +866,7 @@ fn the_hook_bootstrap_install_acts_on_the_repository_nwt_stands_in() {
 
     let output = hostile_nwt_command(&source, &decoy)
         .args(["-b", &branch, "--no-copy-env"])
-        .env("PATH", support::path_with_first(fake_bin.path()))
+        .env("PATH", crate::support::path_with_first(fake_bin.path()))
         .env("GIT_SSH_COMMAND", &ssh_command)
         .output()
         .expect("run the nwt binary");

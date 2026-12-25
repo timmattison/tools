@@ -14,12 +14,10 @@
 //! the pre-commit hook sets it. Thus every run of these tests reads the painted
 //! output that the hook reads. See "Colored Output in Tests" in CLAUDE.md.
 
-mod support;
-
 use std::path::Path;
 use std::process::Output;
 
-use support::{git_stdout, init_repo, nanos, nwt_command};
+use crate::support::{git_stdout, init_repo, nanos, nwt_command};
 use tempfile::TempDir;
 
 /// The exit code clap gives a usage error, such as an argument it does not

@@ -11,26 +11,33 @@
 //! the builder's own five `env_remove` calls — so it could not catch the one
 //! thing worth catching, a list that has gone stale because git grew another
 //! variable. A stale list strips nothing new and still reports clean. This test
-//! therefore sets a battery of `GIT_*` variables in its own process, including
-//! names the builder never mentions by name, and demands that every one of them
-//! is scheduled for removal.
+//! therefore runs in a process that holds a battery of `GIT_*` variables,
+//! including names the builder never mentions by name, and demands that every one
+//! of them is scheduled for removal.
 //!
 //! This inspects the builder's configured environment directly via
-//! `Command::get_envs`, so it is deterministic and cross-platform — no process
+//! `Command::get_envs`, so it is deterministic and cross-platform — no `nwt`
 //! is spawned and it does not depend on whether the test runner itself happens
 //! to be inside a git hook.
 //!
-//! This file deliberately holds a SINGLE `#[test]`: it mutates the process-wide
-//! environment, and cargo runs the tests within one test binary on parallel
-//! threads. One test per binary means there is no sibling thread to race with,
-//! while every other test file is a separate process with its own environment.
-
-mod support;
+//! The environment belongs to the whole process, and cargo runs the tests of one
+//! binary on parallel threads. So the test starts this binary again as a child
+//! process, and it sets the variables on that child only.
 
 use std::ffi::{OsStr, OsString};
 use std::process::Command;
 
-use support::nwt_command;
+use gitscratch::testing::{child_ran, run_child_half};
+
+use crate::support::nwt_command;
+
+/// Marks the child half of [`TEST_PATH`], which runs under the probe variables.
+const CHILD_MARKER: &str = "NWT_BUILDER_GUARD_CHILD";
+
+/// The libtest filter for the one test of this file. The compiler does not check
+/// the text, so `run_child_half` requires the child to say that it ran.
+const TEST_PATH: &str =
+    "builder_guard::nwt_command_scrubs_the_environment_that_would_escape_the_fixture";
 
 /// The value every probe variable is set to.
 ///
@@ -108,22 +115,30 @@ fn scheduled_removals(cmd: &Command) -> Vec<OsString> {
 
 #[test]
 fn nwt_command_scrubs_the_environment_that_would_escape_the_fixture() {
+    if std::env::var_os(CHILD_MARKER).is_none() {
+        let outcome = run_child_half(TEST_PATH, |child| {
+            child.env(CHILD_MARKER, "1");
+            for (key, _) in REQUIRED_REMOVALS {
+                child.env(key, PROBE_VALUE);
+            }
+        });
+        if let Err(report) = outcome {
+            panic!("nwt_command kept an inherited variable:\n{report}");
+        }
+        return;
+    }
+
     // A prefix scrub driven by `std::env::vars_os()` can only schedule a key it
-    // can see, so the probe variables must be present in *this* process before
-    // the builder runs.
+    // can see, so the probe variables must be present in this process.
     for (key, _) in REQUIRED_REMOVALS {
-        std::env::set_var(key, PROBE_VALUE);
+        assert!(
+            std::env::var_os(key).is_some(),
+            "the child half did not get {key}, so this test checks nothing"
+        );
     }
 
     let cmd = nwt_command(&std::env::temp_dir());
     let removals = scheduled_removals(&cmd);
-
-    // Put the environment back before asserting: a failing assertion panics, and
-    // leaving probe variables set would make the failure infect anything that
-    // ran afterwards in this process.
-    for (key, _) in REQUIRED_REMOVALS {
-        std::env::remove_var(key);
-    }
 
     for (key, consequence) in REQUIRED_REMOVALS {
         assert!(
@@ -134,4 +149,5 @@ fn nwt_command_scrubs_the_environment_that_would_escape_the_fixture() {
              reporting clean.\nscheduled removals: {removals:?}"
         );
     }
+    child_ran();
 }

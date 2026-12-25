@@ -69,7 +69,7 @@ const FIXTURE_USER_EMAIL: &str = "gitscratch@example.com";
 ///   `.git/objects/maintenance.lock` for some milliseconds after the commit
 ///   returns, so a test that reads the `.git` directory before and after a run
 ///   sees a file come and go. `src/kitchen-sync/tests/production-git-env-isolation.rs`
-///   and `src/nwt/tests/support/mod.rs` carry the same fix for the same race.
+///   and `src/nwt/tests/integration/support/mod.rs` carry the same fix for the same race.
 const FIXTURE_CONFIG: [(&str, &str); 4] = [
     ("user.email", FIXTURE_USER_EMAIL),
     ("user.name", FIXTURE_USER_NAME),

@@ -23,7 +23,10 @@ const RAW_SPAWN_TOKEN: &str = "CARGO_BIN_EXE_nwt";
 /// SANCTIONED homes of the raw `CARGO_BIN_EXE_nwt` token: the shared builder and
 /// this guard file itself (which necessarily mentions the token in its consts
 /// and mutation test). Everything else that references the token is an offender.
-const SANCTIONED_TOKEN_HOMES: &[&str] = &["support/mod.rs", "no-raw-nwt-spawn.rs"];
+const SANCTIONED_TOKEN_HOMES: &[&str] = &[
+    "integration/support/mod.rs",
+    "integration/no_raw_nwt_spawn.rs",
+];
 
 /// Returns true if `source` reaches for the raw nwt binary path instead of going
 /// through the shared builder.

@@ -14,12 +14,10 @@
 //! Unix only: [`FakeMultiplexer`] is a POSIX `sh` script.
 #![cfg(unix)]
 
-mod support;
-
 use std::ffi::OsStr;
 use std::path::PathBuf;
 
-use support::{init_repo, nanos, nwt_command, FakeMultiplexer};
+use crate::support::{init_repo, nanos, nwt_command, FakeMultiplexer};
 
 /// The program that `nwt` must not run.
 const MULTIPLEXER: &str = "zellij";

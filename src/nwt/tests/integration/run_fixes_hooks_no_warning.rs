@@ -14,13 +14,11 @@
 //!   * a run that does NOT create the dir must still warn (so the false-positive
 //!     fix can't be "delete the check").
 
-mod support;
-
 use std::path::PathBuf;
 
 use tempfile::TempDir;
 
-use support::{init_repo, nanos, nwt_command, run_git};
+use crate::support::{init_repo, nanos, nwt_command, run_git};
 
 /// A fresh repo whose `core.hooksPath` is configured repo-locally to a directory
 /// that does NOT exist. No package.json exists, so hook bootstrap is a no-op.

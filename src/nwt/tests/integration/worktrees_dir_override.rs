@@ -7,16 +7,14 @@
 //! every layout. A repository states its own answer with this key, and the key
 //! lives in the repository configuration, which `yadm` already tracks.
 //!
-//! The default itself stays under test in `tests/detached-git-dir.rs`, which
+//! The default itself stays under test in `tests/integration/detached_git_dir.rs`, which
 //! runs `nwt` with the key unset in both repository shapes.
-
-mod support;
 
 use std::path::{Path, PathBuf};
 use std::process::Output;
 
+use crate::support::{git_stdout, init_repo, nanos, nwt_command, run_git};
 use gitscratch::testing::DetachedGitDirRepo;
-use support::{git_stdout, init_repo, nanos, nwt_command, run_git};
 use tempfile::TempDir;
 
 /// The git configuration key that names the worktrees directory.

@@ -15,12 +15,10 @@
 //! A branch that already exists stops git before it touches the file system. A
 //! ref that another worktree already holds stops it at a different check.
 
-mod support;
-
 use std::path::{Path, PathBuf};
 
+use crate::support::{git_stdout, init_repo, nanos, nwt_command, run_git};
 use gitscratch::testing::DetachedGitDirRepo;
-use support::{git_stdout, init_repo, nanos, nwt_command, run_git};
 
 /// The suffix `nwt` adds to the repository name to name the directory that
 /// holds every new worktree.

@@ -28,9 +28,7 @@ use std::process::Stdio;
 
 use tempfile::TempDir;
 
-mod support;
-
-use support::{nanos, nwt_command, run_git};
+use crate::support::{nanos, nwt_command, run_git};
 
 /// The `prepare` script appends one line to this file on every install, so the
 /// file's presence proves the hooks were bootstrapped at least once.

@@ -20,15 +20,7 @@
 //! each stderr line that a test reads, and a host file with `checkout = ...`
 //! sends each run through `-c`. [`nwt_command`] gives the child a home
 //! directory that is private to the test process, so no configuration of the
-//! host home can change an answer. `tests/private-home.rs` holds that rule.
-//!
-//! Each integration test file is compiled as its own crate that pulls this
-//! module in via `mod support;`, so not every binary uses every helper — hence
-//! the crate-level dead-code allowance below.
-#![allow(
-    dead_code,
-    reason = "shared across integration-test crates; not every test binary uses every helper"
-)]
+//! host home can change an answer. `tests/integration/private_home.rs` holds that rule.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -112,7 +104,7 @@ fn record(root: &Path, dir: &Path, into: &mut Snapshot) {
 /// The whole tree, content included, is what makes the word "byte-identical"
 /// true.
 ///
-/// Each decoy test of `tests/production-git-env-isolation.rs` takes a snapshot
+/// Each decoy test of `tests/integration/production_git_env_isolation.rs` takes a snapshot
 /// of the decoy before and after its run: the plain `-b` run, the sparse `-b`
 /// run, the sparse `-c` run, the two `-b` runs that track a remote branch, the
 /// `-b` run that copies an untracked `.env` file, the `-b` run that
@@ -120,7 +112,7 @@ fn record(root: &Path, dir: &Path, into: &mut Snapshot) {
 /// setting, and the `-b` run that links a child repository.
 /// The helpers live here, so each of those tests
 /// reads the decoy with one rule, and a later test file that needs a decoy
-/// reads it with the same rule. `tests/link-children.rs` reads a child
+/// reads it with the same rule. `tests/integration/link_children.rs` reads a child
 /// repository with the same rule, before a run and after
 /// `git worktree remove --force` of the new worktree.
 pub fn snapshot(root: &Path) -> Snapshot {
@@ -174,8 +166,8 @@ pub fn difference(before: &Snapshot, after: &Snapshot) -> Vec<String> {
 /// `gitscratch` so this suite and every other git-spawning caller in the
 /// repository share one answer instead of each keeping a copy to drift. See
 /// that function for why a list is the bug and which variables walked through
-/// the last one. Pinned here by `tests/git-env-isolation.rs` and
-/// `tests/builder-guard.rs`, which probe the behaviour at this call site rather
+/// the last one. Pinned here by `tests/integration/git_env_isolation.rs` and
+/// `tests/integration/builder_guard.rs`, which probe the behaviour at this call site rather
 /// than trusting the helper.
 ///
 /// Shedding also drops `GIT_CONFIG_GLOBAL`/`GIT_CONFIG_SYSTEM`, and that costs
@@ -291,7 +283,7 @@ pub fn nanos() -> u128 {
 /// nothing to do. The lock is there when `commit` returns on 38 runs out of 40,
 /// and it is gone a few milliseconds later. So a test that reads the whole tree
 /// of this repository sees a path that appears or vanishes on its own, and
-/// `tests/production-git-env-isolation.rs` reads exactly that to say the decoy
+/// `tests/integration/production_git_env_isolation.rs` reads exactly that to say the decoy
 /// came back byte-identical. Left on, a detached git of the fixture's own
 /// making answers that question one run in five.
 pub fn init_repo() -> (TempDir, PathBuf) {
@@ -579,11 +571,11 @@ fn private_home() -> &'static Path {
 /// `$XDG_CONFIG_HOME/git/config` when that variable is set. With the variable
 /// gone, git reads `$HOME/.config/git/config`, which is in the private home. So
 /// no configuration of the host home can change an answer of the suite.
-/// `tests/private-home.rs` holds this rule, also with a run of the binary under
+/// `tests/integration/private_home.rs` holds this rule, also with a run of the binary under
 /// a hostile home.
 ///
 /// A test that needs a home of its own sets `HOME` on the returned command
-/// (`tests/worktrees-dir-override.rs`). That `.env(...)` call runs after the
+/// (`tests/integration/worktrees_dir_override.rs`). That `.env(...)` call runs after the
 /// scrub here, so it wins for that child.
 pub fn nwt_command(repo: &Path) -> Command {
     let mut cmd = childenv::fixture_command(env!("CARGO_BIN_EXE_nwt"));
@@ -603,7 +595,7 @@ pub fn nwt_command(repo: &Path) -> Command {
 /// A fake `zellij` executable that records each call, and does not touch the
 /// real multiplexer.
 ///
-/// `tests/no-zellij.rs` uses it to prove that `nwt` runs no `zellij` command
+/// `tests/integration/no_zellij.rs` uses it to prove that `nwt` runs no `zellij` command
 /// (issue #633). [`FakeMultiplexer`] writes a `zellij` script into a temporary
 /// directory. A test puts [`path_env`](Self::path_env) on the `PATH` of the
 /// child, so a `zellij` call of the child runs the fake. The fake writes its

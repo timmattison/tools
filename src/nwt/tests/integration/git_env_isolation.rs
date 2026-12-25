@@ -27,20 +27,26 @@
 //! that names variables one at a time goes stale the day git adds another, and
 //! a stale list reports exactly as clean as a working one.
 //!
-//! This file deliberately holds a SINGLE `#[test]`: it mutates the process-wide
-//! environment, and cargo runs the tests within one test binary on parallel
-//! threads. One test per binary means there is no sibling thread to race with,
-//! while every other test file is a separate process with its own environment.
-
-mod support;
+//! The environment belongs to the whole process, and cargo runs the tests of one
+//! binary on parallel threads. So the test starts this binary again as a child
+//! process, and it sets the variables on that child only.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+use gitscratch::testing::{child_ran, run_child_half};
 use tempfile::TempDir;
 
-use support::run_git;
+use crate::support::run_git;
+
+/// The libtest filter for the one test of this file. The compiler does not check
+/// the text, so `run_child_half` requires the child to say that it ran.
+const TEST_PATH: &str = "git_env_isolation::run_git_ignores_the_ambient_git_environment";
+
+/// Names the fixture repository to the child half of [`TEST_PATH`]. The child
+/// half runs the probes when this variable is set.
+const FIXTURE_VARIABLE: &str = "NWT_GIT_ENV_ISOLATION_FIXTURE";
 
 /// The email probe A asks `run_git` to write.
 ///
@@ -62,10 +68,8 @@ const INJECTED_VALUE: &str = "leaked";
 /// The file probe B stages into the fixture.
 const PROBE_FILE: &str = "staged.txt";
 
-/// The `GIT_*` variables the probes set, all aimed at the sentinel repo.
-///
-/// Removed as a set before any assertion runs so that a failing probe cannot
-/// leave the process environment pointed at a scratch directory.
+/// The `GIT_*` variables that the child half must hold, all aimed at the
+/// sentinel repo. A child without one of them proves nothing about it.
 const PROBE_VARS: &[&str] = &[
     "GIT_DIR",
     "GIT_WORK_TREE",
@@ -204,12 +208,55 @@ fn object_file_count(repo: &Path) -> usize {
     count_files(&repo.join(".git").join("objects"))
 }
 
+/// The child half of [`run_git_ignores_the_ambient_git_environment`]: each call
+/// of the helper under test, in a process that holds the hostile environment.
+///
+/// The parent reads the two repositories after this half. Only probe D is
+/// answered here, because its evidence is an exit status and not a file.
+fn run_the_probes(fixture: &Path) {
+    for key in PROBE_VARS {
+        assert!(
+            std::env::var_os(key).is_some(),
+            "the child half did not get {key}, so this test checks nothing"
+        );
+    }
+
+    assert!(
+        run_git(fixture, &["config", "user.email", LEAK_MARKER]),
+        "the probe's `git config` invocation should succeed"
+    );
+    assert!(
+        run_git(fixture, &["add", PROBE_FILE]),
+        "the probe's `git add` invocation should succeed"
+    );
+
+    // Probe D — injected config. Git exports `GIT_CONFIG_PARAMETERS` to every
+    // pre-commit hook, and it can set *any* config key: `user.email`,
+    // `core.bare`, `core.hooksPath`. It carries no path, so no location scrub
+    // will ever catch it; only sweeping the whole `GIT_*` prefix does.
+    // `git config --get` exits 0 only when the key resolves, so a `true` here
+    // means the injected config reached the child.
+    assert!(
+        !run_git(fixture, &["config", "--get", INJECTED_KEY]),
+        "run_git let the ambient GIT_CONFIG_PARAMETERS inject {INJECTED_KEY}=\
+         {INJECTED_VALUE} into the fixture's git, so anything the launching \
+         environment configures — user.email, core.bare, core.hooksPath — silently \
+         applies to every fixture in this suite"
+    );
+    child_ran();
+}
+
 #[test]
 fn run_git_ignores_the_ambient_git_environment() {
+    if let Some(fixture) = std::env::var_os(FIXTURE_VARIABLE) {
+        run_the_probes(Path::new(&fixture));
+        return;
+    }
+
     let temp = TempDir::new().expect("create temp dir");
-    // Both repos are built *before* any variable is set, so the fixtures
-    // themselves cannot be redirected by the leak this test goes on to
-    // reproduce. The sentinel stands in for the developer's real repo — the one
+    // Both repos are built in this process, which holds none of the variables
+    // below, so the fixtures themselves cannot be redirected by the leak this
+    // test goes on to reproduce. The sentinel stands in for the developer's real repo — the one
     // the inherited environment points at when the suite runs under a git hook.
     let sentinel = sandboxed_repo(&temp, "sentinel");
     // The repo `run_git` is explicitly pointed at, and the only one it may touch.
@@ -219,30 +266,19 @@ fn run_git_ignores_the_ambient_git_environment() {
     // Reproduce the hook environment: every way git can be told "which
     // repository" from the environment, all aimed at the sentinel, while the
     // helper is handed an entirely different directory.
-    std::env::set_var("GIT_DIR", sentinel.join(".git"));
-    std::env::set_var("GIT_WORK_TREE", &sentinel);
-    std::env::set_var("GIT_INDEX_FILE", sentinel.join(".git").join("index"));
-    std::env::set_var(
-        "GIT_OBJECT_DIRECTORY",
-        sentinel.join(".git").join("objects"),
-    );
-    std::env::set_var(
-        "GIT_CONFIG_PARAMETERS",
-        format!("'{INJECTED_KEY}={INJECTED_VALUE}'"),
-    );
-
-    let wrote_config = run_git(&fixture, &["config", "user.email", LEAK_MARKER]);
-    let staged = run_git(&fixture, &["add", PROBE_FILE]);
-    // `git config --get` exits 0 only when the key resolves, so a `true` here
-    // means the injected config reached the child.
-    let injection_visible = run_git(&fixture, &["config", "--get", INJECTED_KEY]);
-
-    // Put the environment back before reading anything or asserting: an
-    // assertion that fires panics, and leaving these set would point everything
-    // that ran afterwards at a temp dir that is about to be deleted.
-    for key in PROBE_VARS {
-        std::env::remove_var(key);
-    }
+    let sentinel_git = sentinel.join(".git");
+    let outcome = run_child_half(TEST_PATH, |child| {
+        child
+            .env(FIXTURE_VARIABLE, &fixture)
+            .env("GIT_DIR", &sentinel_git)
+            .env("GIT_WORK_TREE", &sentinel)
+            .env("GIT_INDEX_FILE", sentinel_git.join("index"))
+            .env("GIT_OBJECT_DIRECTORY", sentinel_git.join("objects"))
+            .env(
+                "GIT_CONFIG_PARAMETERS",
+                format!("'{INJECTED_KEY}={INJECTED_VALUE}'"),
+            );
+    });
 
     let sentinel_config = read_local_config(&sentinel);
     let fixture_config = read_local_config(&fixture);
@@ -251,12 +287,7 @@ fn run_git_ignores_the_ambient_git_environment() {
     let sentinel_objects = object_file_count(&sentinel);
     let fixture_objects = object_file_count(&fixture);
 
-    assert!(
-        wrote_config,
-        "the probe's `git config` invocation should succeed"
-    );
-    assert!(staged, "the probe's `git add` invocation should succeed");
-
+    // The sentinel comes first: damage to it explains a failed child half.
     // Probe A — a config write. This is the leak that corrupted this repo.
     assert!(
         !sentinel_config.contains(LEAK_MARKER),
@@ -264,13 +295,6 @@ fn run_git_ignores_the_ambient_git_environment() {
          directory it was given, so a fixture running under a git hook would \
          corrupt the real repo's config.\nsentinel config:\n{sentinel_config}"
     );
-    assert!(
-        fixture_config.contains(LEAK_MARKER),
-        "run_git must still write to the directory it was given — otherwise \
-         this test could pass merely because the write went nowhere.\nfixture \
-         config:\n{fixture_config}"
-    );
-
     // Probe B — an index write. `GIT_INDEX_FILE` alone is enough to make a
     // fixture's `git add` stage that file into the real repo's index, and git
     // exports `GIT_INDEX_FILE` to every hook. `init_repo` calls
@@ -282,13 +306,6 @@ fn run_git_ignores_the_ambient_git_environment() {
          of the fixture's, so a fixture running under a git hook would stage its \
          scratch files into the real repo.\nsentinel index:\n{sentinel_index}"
     );
-    assert!(
-        fixture_index.contains(PROBE_FILE),
-        "run_git must still stage into the repo it was given — otherwise this \
-         probe could pass merely because the staging went nowhere.\nfixture \
-         index:\n{fixture_index}"
-    );
-
     // Probe C — an object write. `GIT_OBJECT_DIRECTORY` passes straight through
     // a scrub of the three location vars and redirects every blob and tree a
     // fixture writes into a foreign repository's object store.
@@ -298,21 +315,27 @@ fn run_git_ignores_the_ambient_git_environment() {
          the ambient GIT_OBJECT_DIRECTORY — that is a write into another \
          repository, the exact class of damage this sandbox exists to stop"
     );
+    if let Err(report) = outcome {
+        panic!("the probes failed under the hostile environment:\n{report}");
+    }
+
+    assert!(
+        fixture_config.contains(LEAK_MARKER),
+        "run_git must still write to the directory it was given — otherwise \
+         this test could pass merely because the write went nowhere.\nfixture \
+         config:\n{fixture_config}"
+    );
+
+    assert!(
+        fixture_index.contains(PROBE_FILE),
+        "run_git must still stage into the repo it was given — otherwise this \
+         probe could pass merely because the staging went nowhere.\nfixture \
+         index:\n{fixture_index}"
+    );
+
     assert!(
         fixture_objects > 0,
         "run_git must write its objects into the repo it was given — otherwise \
          this probe could pass merely because nothing was written anywhere"
-    );
-
-    // Probe D — injected config. Git exports `GIT_CONFIG_PARAMETERS` to every
-    // pre-commit hook, and it can set *any* config key: `user.email`,
-    // `core.bare`, `core.hooksPath`. It carries no path, so no location scrub
-    // will ever catch it; only sweeping the whole `GIT_*` prefix does.
-    assert!(
-        !injection_visible,
-        "run_git let the ambient GIT_CONFIG_PARAMETERS inject {INJECTED_KEY}=\
-         {INJECTED_VALUE} into the fixture's git, so anything the launching \
-         environment configures — user.email, core.bare, core.hooksPath — silently \
-         applies to every fixture in this suite"
     );
 }

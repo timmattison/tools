@@ -23,11 +23,11 @@ walkdir.workspace = true
 
 [dev-dependencies]
 # The `testing` feature carries the shared git fixture builders, and
-# `tests/detached-git-dir.rs` builds its repositories with `DetachedGitDirRepo`.
+# `tests/integration/detached_git_dir.rs` builds its repositories with `DetachedGitDirRepo`.
 gitscratch = { workspace = true, features = ["testing"] }
 tempfile.workspace = true
 # For `strip_ansi`: clap paints its usage errors when `CLICOLOR_FORCE` is set,
-# and `tests/tmux-removed.rs` compares the glyphs of one. See "Colored Output in
+# and `tests/integration/tmux_removed.rs` compares the glyphs of one. See "Colored Output in
 # Tests" in CLAUDE.md.
 testcolor.workspace = true
 

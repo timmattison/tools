@@ -20,9 +20,7 @@
 //! So these tests read the message a user reads. They also drive the case that
 //! retries, because a wrong answer there is the expensive one.
 
-mod support;
-
-use support::{init_repo, nanos, nwt_command, run_git};
+use crate::support::{init_repo, nanos, nwt_command, run_git};
 
 /// Exit code `nwt` returns when git refuses to make the worktree.
 const WORKTREE_FAILED: i32 = 7;

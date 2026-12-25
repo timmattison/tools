@@ -39,12 +39,10 @@
 //! layout comes from, and the difference is recorded below rather than left as
 //! a surprise.
 
-mod support;
-
 use std::path::{Path, PathBuf};
 
+use crate::support::{git_stdout, init_repo, nanos, nwt_command, run_git};
 use gitscratch::testing::DetachedGitDirRepo;
-use support::{git_stdout, init_repo, nanos, nwt_command, run_git};
 
 /// The suffix `nwt` adds to the repository name to name the directory that
 /// holds every new worktree.

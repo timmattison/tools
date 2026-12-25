@@ -29,13 +29,11 @@
 //! `branch` key gives its run a home of its own, in the temporary directory of
 //! its fixture, and writes the `~/.nwt.toml` of that home.
 
-mod support;
-
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Output;
 
-use support::{clone_of, git_stdout, init_repo, nwt_command, run_git, write_file};
+use crate::support::{clone_of, git_stdout, init_repo, nwt_command, run_git, write_file};
 use tempfile::{NamedTempFile, TempDir};
 
 /// The branch that the remote holds, and that the clone holds only as a
@@ -667,7 +665,7 @@ fn make_local_branch(fixture: &Fixture, branch: &str) -> String {
 }
 
 /// Demand that `output` is the refusal of a branch that already exists, as
-/// `tests/branch-already-exists.rs` pins it: exit 7, no path on stdout, and
+/// `tests/integration/branch_already_exists.rs` pins it: exit 7, no path on stdout, and
 /// the message that names the branch on stderr.
 fn assert_branch_exists_refusal(output: &Output, branch: &str) {
     let stdout = String::from_utf8_lossy(&output.stdout);
@@ -990,7 +988,7 @@ fn run_tracked_sparse_nwt_whose_hook_fails(extra: &[&str]) -> (Fixture, Output) 
         .expect("the clone has a parent")
         .join("hooks");
     fs::create_dir(&hooks).unwrap_or_else(|e| panic!("create {}: {e}", hooks.display()));
-    support::install_post_checkout_hook(
+    crate::support::install_post_checkout_hook(
         &fixture.clone,
         &hooks,
         &format!("exit {HOOK_EXIT_STATUS}\n"),
