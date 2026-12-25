@@ -666,11 +666,10 @@ mod tests {
 
     /// The grace of a run whose name arrives after its last round.
     ///
-    /// The loop sleeps for one hundred milliseconds at the longest between two
-    /// steps of the wait, so this value holds a few steps. The name arrives on
-    /// the second step, and the run closes there, so the test pays one sleep
-    /// and not this whole time.
-    const A_GRACE: Duration = Duration::from_millis(300);
+    /// The name arrives on the second step of the wait, and the run closes
+    /// there. The test thus pays one sleep of the loop and not this time. The
+    /// value only catches a hang.
+    const A_GRACE: Duration = testwait::EVENT_BOUND;
 
     /// The grace of a run whose lookup never finishes.
     ///
