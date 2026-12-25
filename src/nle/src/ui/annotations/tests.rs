@@ -185,6 +185,60 @@ fn a_form_whose_target_the_project_does_not_hold_exactly_is_the_default_form() {
     assert_eq!(filled().for_annotations(&[]), filled());
 }
 
+#[test]
+fn a_form_takes_the_new_times_of_its_target_and_keeps_the_fields_that_a_person_typed() {
+    let marker = AnnotationMarker {
+        id: AnnotationId(1),
+        start: seconds(10.0),
+        duration: seconds(5.0),
+        content: AnnotationPreset::CalloutBox.content("A".into()),
+    };
+    let mut form = Form::from_marker(&marker);
+    form.start = "1".into();
+    form.duration = "2".into();
+    form.text = "Typed".into();
+    form.row = "7".into();
+    form.background = "#010203".into();
+    // The drag of the bar changes only the times of the marker.
+    let dragged = AnnotationMarker {
+        start: seconds(17.5),
+        duration: seconds(2.25),
+        ..marker.clone()
+    };
+    let other = AnnotationMarker {
+        id: AnnotationId(2),
+        ..marker
+    };
+
+    let shown = form.for_annotations(&[other, dragged.clone()]);
+
+    let expected = Form {
+        start: "17.5".into(),
+        duration: "2.25".into(),
+        target: Some(dragged),
+        ..form
+    };
+    assert_eq!(shown, expected);
+}
+
+#[test]
+fn a_form_whose_target_got_new_times_and_a_new_look_is_the_default_form() {
+    // A drag never changes the content, so a different change made this marker.
+    let marker = AnnotationMarker {
+        id: AnnotationId(1),
+        start: seconds(10.0),
+        duration: seconds(5.0),
+        content: AnnotationPreset::CalloutBox.content("A".into()),
+    };
+    let form = Form::from_marker(&marker);
+    let changed = AnnotationMarker {
+        start: seconds(17.5),
+        content: AnnotationPreset::SubtitleBar.content("A".into()),
+        ..marker
+    };
+    assert_eq!(form.for_annotations(&[changed]), Form::default());
+}
+
 type Outcomes = Rc<RefCell<Vec<Result<(), String>>>>;
 type Markers = Rc<RefCell<Vec<AnnotationMarker>>>;
 type Loaded = Rc<RefCell<Option<Signal<Option<Document>>>>>;
@@ -292,6 +346,12 @@ impl Panel {
     fn render(&mut self) {
         let edits = self.dom.render_immediate_to_vec().edits;
         self.note_listeners(&edits);
+    }
+
+    /// Runs the effects of the newest render. The event loop of the app runs
+    /// the effects of a render before the next event.
+    fn run_effects(&mut self) {
+        self.render();
     }
 
     fn click(&mut self, id: ElementId) {
@@ -563,4 +623,91 @@ fn the_list_shows_the_first_line_of_the_text_that_is_not_blank() {
         page.contains(r#"<span class="annotation-text">Build</span>"#),
         "{page}"
     );
+}
+
+#[test]
+fn a_drag_of_the_annotation_in_edit_fills_the_times_and_a_save_keeps_the_typed_text() {
+    let mut panel = Panel::open();
+    panel.add("10", "5", "Hello");
+    let edit = panel.newest_clicks[0];
+    panel.click(edit);
+    panel.type_into(panel.field(TEXT), "Typed");
+    let marker = panel.annotations.borrow()[0].clone();
+
+    // The edit of the drop of a drag of the bar.
+    let annotation = AnnotationMarker {
+        start: seconds(17.5),
+        duration: seconds(2.25),
+        ..marker
+    };
+    panel.apply(Edit::UpdateAnnotation { annotation });
+
+    let page = panel.html();
+    assert!(page.contains("Save Annotation"), "{page}");
+    assert!(page.contains("value=\"17.5\""), "{page}");
+    assert!(page.contains("value=\"2.25\""), "{page}");
+    assert!(page.contains("value=\"Typed\""), "{page}");
+    panel.click(panel.add_button());
+    assert_eq!(panel.texts(), vec![(AnnotationId(1), "Typed".into())]);
+    let saved = panel.annotations.borrow()[0].clone();
+    assert_eq!((saved.start.get(), saved.duration.get()), (17.5, 2.25));
+    assert_eq!(panel.outcomes(), vec![Ok(()), Ok(())]);
+}
+
+#[test]
+fn an_undo_of_a_drag_of_the_annotation_in_edit_gives_back_its_times_and_keeps_the_typed_text() {
+    let mut panel = Panel::open();
+    panel.add("10", "5", "Hello");
+    let edit = panel.newest_clicks[0];
+    panel.click(edit);
+    let marker = panel.annotations.borrow()[0].clone();
+    let annotation = AnnotationMarker {
+        start: seconds(17.5),
+        ..marker
+    };
+    panel.apply(Edit::UpdateAnnotation { annotation });
+    panel.type_into(panel.field(TEXT), "Typed");
+
+    panel.undo();
+
+    let page = panel.html();
+    assert!(page.contains("Save Annotation"), "{page}");
+    assert!(page.contains("value=\"10\""), "{page}");
+    assert!(!page.contains("value=\"17.5\""), "{page}");
+    assert!(page.contains("value=\"Typed\""), "{page}");
+}
+
+#[test]
+fn an_undo_of_a_drag_does_not_give_back_a_time_that_a_person_typed_before_the_drag() {
+    let mut panel = Panel::open();
+    panel.add("10", "5", "Hello");
+    let edit = panel.newest_clicks[0];
+    panel.click(edit);
+    panel.type_into(panel.field(START), "33");
+    panel.type_into(panel.field(DURATION), "44");
+    panel.type_into(panel.field(TEXT), "Typed");
+    let marker = panel.annotations.borrow()[0].clone();
+    let annotation = AnnotationMarker {
+        start: seconds(17.5),
+        ..marker
+    };
+    panel.apply(Edit::UpdateAnnotation { annotation });
+    panel.run_effects();
+    let page = panel.html();
+    assert!(page.contains("value=\"17.5\""), "{page}");
+
+    panel.undo();
+
+    let page = panel.html();
+    assert!(page.contains("Save Annotation"), "{page}");
+    assert!(page.contains("value=\"10\""), "{page}");
+    assert!(page.contains("value=\"5\""), "{page}");
+    assert!(page.contains("value=\"Typed\""), "{page}");
+    assert!(!page.contains("value=\"33\""), "{page}");
+    assert!(!page.contains("value=\"44\""), "{page}");
+    panel.click(panel.add_button());
+    let saved = panel.annotations.borrow()[0].clone();
+    assert_eq!(saved.start.get(), 10.0);
+    assert_eq!(saved.duration.get(), 5.0);
+    assert_eq!(saved.content.text, "Typed");
 }

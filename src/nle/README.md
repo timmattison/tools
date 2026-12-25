@@ -157,6 +157,34 @@ Drag an edge of the block of a clip, with no Alt held, to trim the clip:
   release, with one edit, thus one **Undo** puts the clip back.
 - Press Escape during the drag to stop it. The project does not change.
 
+Drag the yellow bar of an annotation to move the annotation in time, or drag the
+right edge of the bar to change its duration:
+
+- The drag starts after the pointer moves 4 px. A shorter press is a click,
+  and it changes nothing. A drag that ends at the time of the press changes
+  nothing too.
+- A move keeps the duration of the annotation. A drag of the right edge keeps
+  its start. The left edge has no handle, thus a drag of it moves the bar.
+- The handle at the right edge is 8 px wide. A bar with less than 24 px inside
+  the timeline has no handle, and a press on it moves the annotation. Zoom in to
+  change the duration of a short annotation. A drag of the edge stops where the
+  bar is 24 px wide.
+- The start and the end snap to the same targets as a moved clip, within 10 px:
+  time 0, the playhead, and the start and the end of each clip. A time that
+  snaps to no target goes to the nearest whole millisecond, or back to its value
+  before the drag when that is as near.
+- The whole bar stays in the timeline. The start stops at time 0, and the end
+  stops at the end of the last clip. If a short clip ends a long clip, the end
+  stops at the end of the short clip, because the render drops an annotation
+  that starts later. A move puts a bar that passed that end before the drag
+  wholly into the timeline.
+- During the drag, only the bar changes, and its tooltip gives the new times.
+  The project changes at the release, with one edit, thus one **Undo** puts the
+  annotation back.
+- Press Escape during the drag to stop it. The project does not change.
+- Where two bars overlap, the press takes the bar on top: the annotation that
+  you added last.
+
 **Add Track**, beside the zoom buttons, adds an empty track under the last
 track. One **Undo** removes it.
 
@@ -817,6 +845,11 @@ and its text, then click **Add Annotation**. The start and the duration take
 the same forms as the time of a chapter. **Edit** puts an annotation back in
 the form, and **Remove** deletes it. Each change is an edit, thus undo and redo
 include it, and the project file keeps the annotations.
+
+A drag of the bar of an annotation on the timeline also changes its start or its
+duration, as the text about that drag above says. If the form edits that
+annotation, the edit stays open. The form takes the start and the duration of the
+drag, and it keeps the other fields that you typed.
 
 The form also sets the look of the annotation:
 
