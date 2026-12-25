@@ -187,6 +187,38 @@ pub enum Highlight {
     },
 }
 
+impl Highlight {
+    /// Check that the region does not end before it starts: its rows first,
+    /// then its columns.
+    fn check(&self) -> Result<(), String> {
+        let ordered = |what: &str, first: u16, last: u16| {
+            if first > last {
+                return Err(format!(
+                    "the first {what} {first} is after the last {what} {last}"
+                ));
+            }
+            Ok(())
+        };
+        match *self {
+            Self::Rows {
+                first_row,
+                last_row,
+            } => ordered("row", first_row, last_row),
+            Self::Box {
+                first_row,
+                last_row,
+                first_column,
+                last_column,
+                ..
+            } => {
+                ordered("row", first_row, last_row)?;
+                ordered("column", first_column, last_column)
+            }
+            Self::Arrow { .. } => Ok(()),
+        }
+    }
+}
+
 /// The key that holds a highlight in the file form of an annotation.
 const HIGHLIGHT_KEY: &str = "highlight";
 
@@ -278,14 +310,15 @@ impl AnnotationText {
 }
 
 impl AnnotationContent {
-    /// Check the rules of an annotation, in order: the rules of its text; a
-    /// fade lasts more than 0 s.
+    /// Check the rules of an annotation, in order: the rules of its text, or
+    /// of the region of its highlight; a fade lasts more than 0 s.
     ///
     /// # Errors
     /// Returns a message for the first broken rule.
     pub fn check(&self) -> Result<(), String> {
-        if let AnnotationShape::Text(text) = &self.shape {
-            text.check()?;
+        match &self.shape {
+            AnnotationShape::Text(text) => text.check()?,
+            AnnotationShape::Highlight { highlight } => highlight.check()?,
         }
         if let AnnotationTransition::Fade { seconds } = self.transition {
             // A NaN fails the comparison too.
