@@ -39,6 +39,30 @@ fn a_folder_that_occurs_two_times_counts_one_time() {
     assert_eq!(folders(&flags), [here.join("dist"), "/build".into()]);
 }
 
+/// A path with `..` and a link are other names of the same folder. The window shows
+/// the first name.
+#[test]
+fn two_names_of_one_folder_count_one_time() {
+    let root = tempfile::tempdir().expect("a temporary folder");
+    let dist = root.path().join("dist");
+    for folder in [&dist, &root.path().join("x")] {
+        std::fs::create_dir(folder).expect("a folder");
+    }
+    let mut names = vec![dist.clone(), root.path().join("x/../dist")];
+    #[cfg(unix)]
+    {
+        let link = root.path().join("link");
+        std::os::unix::fs::symlink(&dist, &link).expect("a link");
+        names.push(link);
+    }
+    let flags: Vec<String> = names
+        .iter()
+        .map(|name| format!("--plugin-dev={}", name.display()))
+        .collect();
+    let flags: Vec<&str> = flags.iter().map(String::as_str).collect();
+    assert_eq!(folders(&flags), [dist]);
+}
+
 #[test]
 fn a_flag_with_no_folder_and_an_unknown_argument_are_errors() {
     for (arguments, kind) in [
