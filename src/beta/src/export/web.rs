@@ -726,7 +726,7 @@ fn css_hex((red, green, blue): (u8, u8, u8)) -> String {
 #[cfg(test)]
 mod tests {
     use super::render_page;
-    use termvideo::annotation::AnnotationTransition;
+    use termvideo::annotation::{Annotation, AnnotationTransition};
     use termvideo::{Chapter, Event, EventType};
 
     use crate::Recording;
@@ -1055,6 +1055,19 @@ console.log(String(player.pausedAt));
         let expected: serde_json::Value =
             serde_json::from_str(ANNOTATIONS_JSON).expect("valid json");
         assert_eq!(value["annotations"], expected);
+    }
+
+    #[test]
+    fn a_text_annotation_that_does_not_parse_names_the_missing_key() {
+        for key in ["text", "position", "style", "transition"] {
+            let mut value: serde_json::Value =
+                serde_json::from_str(ANNOTATIONS_JSON).expect("valid json");
+            value[1].as_object_mut().expect("an object").remove(key);
+            let error = serde_json::from_value::<Vec<Annotation>>(value)
+                .expect_err("a refused annotation")
+                .to_string();
+            assert_eq!(error, format!("missing field `{key}`"));
+        }
     }
 
     #[test]
