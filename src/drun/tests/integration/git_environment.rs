@@ -9,13 +9,8 @@
 
 // The fake docker is a POSIX shell script.
 #![cfg(unix)]
-// Stricter than the inherited `[workspace.lints]` set; see "Lint Configuration" in CLAUDE.md.
-#![deny(unsafe_code)]
-#![warn(clippy::pedantic)]
 
-mod support;
-
-use support::{Fixture, LOCAL};
+use crate::support::{Fixture, LOCAL};
 
 /// The `GIT_` environment of `drun` when a hook starts it, for a person who
 /// also set two variables of their own.

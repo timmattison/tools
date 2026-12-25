@@ -7,13 +7,8 @@
 
 // The fake docker is a POSIX shell script.
 #![cfg(unix)]
-// Stricter than the inherited `[workspace.lints]` set; see "Lint Configuration" in CLAUDE.md.
-#![deny(unsafe_code)]
-#![warn(clippy::pedantic)]
 
-mod support;
-
-use support::{call, two_hosts, Fixture, LOCAL};
+use crate::support::{call, two_hosts, Fixture, LOCAL};
 
 /// Makes sure that `drun` asked no host anything, not even for the probe.
 fn assert_no_host_asked(fixture: &Fixture, args: &[&str]) {

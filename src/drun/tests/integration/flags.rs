@@ -6,15 +6,10 @@
 
 // The fake docker is a POSIX shell script.
 #![cfg(unix)]
-// Stricter than the inherited `[workspace.lints]` set; see "Lint Configuration" in CLAUDE.md.
-#![deny(unsafe_code)]
-#![warn(clippy::pedantic)]
-
-mod support;
 
 use std::path::Path;
 
-use support::Fixture;
+use crate::support::Fixture;
 
 /// The docker commands whose flags `drun` keeps in a table.
 const COMMANDS: [&str; 7] = ["run", "logs", "exec", "cp", "rm", "buildx", "buildx create"];

@@ -7,11 +7,6 @@
 //! so no `DOCKER_*`, `DRUN_*`, or `GIT_*` variable of the person who runs the
 //! tests can change what it does.
 
-#![allow(
-    dead_code,
-    reason = "each test file uses a different part of the fixture"
-)]
-
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;

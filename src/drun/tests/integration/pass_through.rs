@@ -4,13 +4,8 @@
 
 // The fake docker is a POSIX shell script.
 #![cfg(unix)]
-// Stricter than the inherited `[workspace.lints]` set; see "Lint Configuration" in CLAUDE.md.
-#![deny(unsafe_code)]
-#![warn(clippy::pedantic)]
 
-mod support;
-
-use support::{call, Fixture, LOCAL};
+use crate::support::{call, Fixture, LOCAL};
 
 /// A fixture with two hosts, which no test in this file must ask.
 fn two_hosts_without_answers() -> Fixture {

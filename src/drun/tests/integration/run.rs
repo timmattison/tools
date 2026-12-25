@@ -3,13 +3,8 @@
 
 // The fake docker is a POSIX shell script.
 #![cfg(unix)]
-// Stricter than the inherited `[workspace.lints]` set; see "Lint Configuration" in CLAUDE.md.
-#![deny(unsafe_code)]
-#![warn(clippy::pedantic)]
 
-mod support;
-
-use support::{row, two_hosts, Fixture, GIB_16};
+use crate::support::{row, two_hosts, Fixture, GIB_16};
 
 /// The label that `drun run` puts on every container.
 const MANAGED: &str = "drun.managed=true";
