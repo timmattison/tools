@@ -1534,6 +1534,7 @@ impl FilterRegistry {
                 events: timeline.events,
                 chapters,
                 annotations,
+                zooms: Vec::new(),
             },
             marks: timeline.marks,
             time_map: TimeMap::clone(&timeline.time_map),

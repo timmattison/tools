@@ -56,6 +56,7 @@ fn recording(width: u16, height: u16) -> Recording {
             .collect(),
         chapters: Vec::new(),
         annotations: Vec::new(),
+        zooms: Vec::new(),
     }
 }
 

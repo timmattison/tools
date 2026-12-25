@@ -39,6 +39,7 @@ fn recording(width: u16, height: u16, events: Vec<Event>, duration: f64) -> Reco
         events,
         chapters: Vec::new(),
         annotations: Vec::new(),
+        zooms: Vec::new(),
     }
 }
 
@@ -67,6 +68,7 @@ fn project_of(clips: Vec<Clip>) -> EditProject {
         filters: Vec::new(),
         chapters: Vec::new(),
         annotations: Vec::new(),
+        zooms: Vec::new(),
         analyzers: Vec::new(),
         renderers: Vec::new(),
     }

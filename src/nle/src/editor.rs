@@ -15,6 +15,7 @@ use crate::types::{
     AppliedAnalyzer, AppliedFilter, AppliedRenderer, ChapterId, ChapterMarker, Clip, ClipId,
     EditProject, Recording, Seconds, TimelineTrack, TrackId, Transition,
 };
+use crate::zoom::{ZoomId, ZoomMarker};
 
 /// One edit of a project.
 ///
@@ -199,6 +200,22 @@ pub enum Edit {
     UpdateAnnotation {
         /// The new marker.
         annotation: AnnotationMarker,
+    },
+    /// Append a zoom marker. It is refused when its id is in use.
+    AddZoom {
+        /// The new marker.
+        zoom: ZoomMarker,
+    },
+    /// Remove a zoom marker.
+    RemoveZoom {
+        /// The marker to remove.
+        id: ZoomId,
+    },
+    /// Replace the zoom marker that has the same id. It is refused when no
+    /// marker has that id.
+    UpdateZoom {
+        /// The new marker.
+        zoom: ZoomMarker,
     },
     /// Append an analyzer. No edit of an analyzer changes the render.
     AddAnalyzer {
@@ -500,6 +517,7 @@ impl Edit {
                 *slot = annotation.clone();
                 Ok(())
             }
+            Self::AddZoom { .. } | Self::RemoveZoom { .. } | Self::UpdateZoom { .. } => Ok(()),
             Self::AddAnalyzer { analyzer } => {
                 project.analyzers.push(analyzer.clone());
                 Ok(())

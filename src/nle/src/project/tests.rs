@@ -183,6 +183,7 @@ fn valid_project() -> EditProject {
         filters: Vec::new(),
         chapters: Vec::new(),
         annotations: Vec::new(),
+        zooms: Vec::new(),
         analyzers: Vec::new(),
         renderers: Vec::new(),
     }
@@ -391,6 +392,7 @@ fn two_clip_project() -> EditProject {
         filters: Vec::new(),
         chapters: Vec::new(),
         annotations: Vec::new(),
+        zooms: Vec::new(),
         analyzers: Vec::new(),
         renderers: Vec::new(),
     }
@@ -898,6 +900,144 @@ fn next_annotation_id_and_annotations_in_order() {
     assert_eq!(project.next_annotation_id(), AnnotationId(u64::MAX));
 }
 
+// Tests of the zoom markers.
+
+use crate::zoom::{Zoom, ZoomContent, ZoomId, ZoomMarker, ZoomRegion};
+
+/// A zoom of level 2 into the rows 5 to 10 of the left half of the screen.
+fn zoom_content() -> ZoomContent {
+    ZoomContent {
+        level: 2.0,
+        region: ZoomRegion {
+            first_row: 5,
+            last_row: 10,
+            first_column: 0,
+            last_column: 39,
+        },
+        transition_duration: Seconds::new(0.5).unwrap(),
+    }
+}
+
+fn zoom(id: u64, start: f64, duration: f64) -> ZoomMarker {
+    ZoomMarker {
+        id: ZoomId(id),
+        start: Seconds::new(start).unwrap(),
+        duration: Seconds::new(duration).unwrap(),
+        content: zoom_content(),
+    }
+}
+
+/// The file of a project from before the zooms has no key for them.
+#[test]
+fn zooms_survive_a_save_and_a_load_and_a_missing_key_gives_none() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("zooms.json");
+    let mut project = two_clip_project();
+
+    project.save(&path, false).unwrap();
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(!text.contains("\"zooms\""), "{text}");
+    assert!(EditProject::load(&path).unwrap().zooms.is_empty());
+
+    project.zooms = vec![zoom(1, 0.5, 2.0), zoom(2, 1.5, 0.25)];
+    project.save(&path, false).unwrap();
+    assert_eq!(EditProject::load(&path).unwrap(), project);
+}
+
+#[test]
+fn from_recording_makes_one_marker_for_each_zoom_of_the_source() {
+    let of_source = |start, duration| Zoom {
+        start,
+        duration,
+        content: zoom_content(),
+    };
+    let mut source = Recording::test_fixture();
+    source.zooms = vec![of_source(2.5, 1.0), of_source(1.0, 0.5)];
+
+    let project = EditProject::from_recording(Arc::new(source)).unwrap();
+
+    assert_eq!(project.zooms, [zoom(1, 2.5, 1.0), zoom(2, 1.0, 0.5)]);
+
+    let mut source = Recording::test_fixture();
+    source.zooms = vec![of_source(-1.0, 1.0)];
+    let result = EditProject::from_recording(Arc::new(source));
+    assert!(
+        matches!(result, Err(NleError::InvalidTime(_))),
+        "{result:?}"
+    );
+
+    let mut source = Recording::test_fixture();
+    source.zooms = vec![of_source(1.0, 0.0)];
+    let result = EditProject::from_recording(Arc::new(source));
+    assert!(
+        matches!(&result, Err(NleError::InvalidProject(message))
+            if message == "zoom 1 has no duration"),
+        "{result:?}"
+    );
+}
+
+#[test]
+fn validate_refuses_each_bad_zoom() {
+    let mut project = valid_project();
+    let mut level = zoom(5, 1.0, 1.0);
+    level.content.level = 9.0;
+    let mut region = zoom(6, 1.0, 1.0);
+    region.content.region.first_row = 11;
+    for (zooms, message) in [
+        (
+            vec![zoom(7, 1.0, 1.0), zoom(7, 2.0, 1.0)],
+            "zoom id 7 is used twice",
+        ),
+        (vec![zoom(3, 1.0, 0.0)], "zoom 3 has no duration"),
+        (
+            vec![zoom(4, f64::MAX, f64::MAX)],
+            "zoom 4 ends after the largest time",
+        ),
+        (vec![level], "zoom 5: the zoom level 9 is not from 1 to 8"),
+        (
+            vec![region],
+            "zoom 6: the first row 11 is after the last row 10",
+        ),
+    ] {
+        project.zooms = zooms;
+        let result = project.validate();
+        assert!(
+            matches!(&result, Err(NleError::InvalidProject(text)) if text == message),
+            "{message}: {result:?}"
+        );
+    }
+}
+
+#[test]
+fn validate_permits_two_zooms_at_one_time_and_a_zoom_after_the_end() {
+    let mut project = valid_project();
+    project.zooms = vec![
+        zoom(1, 1.0, 2.0),
+        zoom(2, 1.5, 2.0),
+        zoom(3, project.duration() + 100.0, 1.0),
+    ];
+    project.validate().unwrap();
+}
+
+#[test]
+fn next_zoom_id_and_zooms_in_order() {
+    let mut project = valid_project();
+    assert_eq!(project.next_zoom_id(), ZoomId(1));
+
+    project.zooms = vec![
+        zoom(9, 3.0, 1.0),
+        zoom(4, 1.0, 1.0),
+        zoom(2, 1.0, 1.0),
+        zoom(3, 0.5, 1.0),
+    ];
+    assert_eq!(project.next_zoom_id(), ZoomId(10));
+    let ids: Vec<u64> = project.zooms_in_order().iter().map(|z| z.id.0).collect();
+    assert_eq!(ids, [3, 2, 4, 9]);
+
+    project.zooms = vec![zoom(u64::MAX, 0.0, 1.0)];
+    assert_eq!(project.next_zoom_id(), ZoomId(u64::MAX));
+}
+
 fn a_fade() -> Fade {
     Fade {
         duration: Seconds::new(1.5).unwrap(),
@@ -1011,6 +1151,7 @@ fn under_project() -> EditProject {
         filters: Vec::new(),
         chapters: Vec::new(),
         annotations: Vec::new(),
+        zooms: Vec::new(),
         analyzers: Vec::new(),
         renderers: Vec::new(),
     }
@@ -1050,6 +1191,7 @@ fn one_clip_project(clip: Clip) -> EditProject {
         filters: Vec::new(),
         chapters: Vec::new(),
         annotations: Vec::new(),
+        zooms: Vec::new(),
         analyzers: Vec::new(),
         renderers: Vec::new(),
     }

@@ -52,6 +52,7 @@ fn project() -> EditProject {
         filters: vec![],
         chapters: Vec::new(),
         annotations: Vec::new(),
+        zooms: Vec::new(),
         analyzers: Vec::new(),
         renderers: Vec::new(),
     }
@@ -438,6 +439,7 @@ fn three_clip_editor() -> Editor {
         filters: vec![],
         chapters: Vec::new(),
         annotations: Vec::new(),
+        zooms: Vec::new(),
         analyzers: Vec::new(),
         renderers: Vec::new(),
     };
@@ -1106,6 +1108,7 @@ fn edits_renders_and_undo_never_change_the_source() {
         filters: vec![],
         chapters: Vec::new(),
         annotations: Vec::new(),
+        zooms: Vec::new(),
         analyzers: Vec::new(),
         renderers: Vec::new(),
     };
@@ -2203,6 +2206,107 @@ fn annotation_edits_are_refused_in_their_error_cases_and_change_nothing() {
     assert_eq!(editor.project(), &before);
 }
 
+// Tests of zoom edits.
+
+use crate::zoom::{ZoomContent, ZoomId, ZoomMarker, ZoomRegion};
+
+fn zoom(id: u64, start: f64, level: f64) -> ZoomMarker {
+    ZoomMarker {
+        id: ZoomId(id),
+        start: secs(start),
+        duration: secs(2.0),
+        content: ZoomContent {
+            level,
+            region: ZoomRegion {
+                first_row: 0,
+                last_row: 9,
+                first_column: 0,
+                last_column: 39,
+            },
+            transition_duration: secs(0.5),
+        },
+    }
+}
+
+#[test]
+fn zoom_edits_add_remove_and_update_and_undo_restores_them() {
+    let mut editor = editor();
+    let before = editor.project().clone();
+
+    for zoom in [zoom(1, 1.0, 2.0), zoom(2, 2.0, 3.0)] {
+        editor.apply(Edit::AddZoom { zoom }).unwrap();
+    }
+    assert_eq!(
+        editor.project().zooms,
+        [zoom(1, 1.0, 2.0), zoom(2, 2.0, 3.0)]
+    );
+
+    editor
+        .apply(Edit::UpdateZoom {
+            zoom: zoom(1, 3.0, 4.0),
+        })
+        .unwrap();
+    assert_eq!(
+        editor.project().zooms,
+        [zoom(1, 3.0, 4.0), zoom(2, 2.0, 3.0)]
+    );
+    assert!(editor.undo());
+    assert_eq!(
+        editor.project().zooms,
+        [zoom(1, 1.0, 2.0), zoom(2, 2.0, 3.0)]
+    );
+
+    editor.apply(Edit::RemoveZoom { id: ZoomId(1) }).unwrap();
+    assert_eq!(editor.project().zooms, [zoom(2, 2.0, 3.0)]);
+    assert!(editor.undo());
+    assert_eq!(editor.project().zooms.len(), 2);
+
+    assert!(editor.undo());
+    assert!(editor.undo());
+    assert_eq!(editor.project(), &before);
+}
+
+#[test]
+fn zoom_edits_are_refused_in_their_error_cases_and_change_nothing() {
+    let mut editor = editor();
+    editor
+        .apply(Edit::AddZoom {
+            zoom: zoom(1, 1.0, 2.0),
+        })
+        .unwrap();
+    let before = editor.project().clone();
+
+    for (edit, message) in [
+        (
+            Edit::AddZoom {
+                zoom: zoom(1, 4.0, 2.0),
+            },
+            "zoom 1 is already in use",
+        ),
+        (Edit::RemoveZoom { id: ZoomId(5) }, "zoom 5 does not exist"),
+        (
+            Edit::UpdateZoom {
+                zoom: zoom(5, 1.0, 2.0),
+            },
+            "zoom 5 does not exist",
+        ),
+    ] {
+        let result = editor.apply(edit);
+        assert!(
+            matches!(&result, Err(NleError::EditError(text)) if text == message),
+            "{message}: {result:?}"
+        );
+    }
+    assert_invalid_project(editor.apply(Edit::UpdateZoom {
+        zoom: zoom(1, 1.0, 9.0),
+    }));
+    assert_invalid_project(editor.apply(Edit::AddZoom {
+        zoom: zoom(2, 1.0, 0.0),
+    }));
+
+    assert_eq!(editor.project(), &before);
+}
+
 #[test]
 fn set_transition_sets_the_transition_of_the_named_clip_only() {
     let mut editor = editor();
@@ -2295,6 +2399,7 @@ fn editor_with_clips(clips: Vec<Clip>) -> Editor {
         filters: vec![],
         chapters: Vec::new(),
         annotations: Vec::new(),
+        zooms: Vec::new(),
         analyzers: Vec::new(),
         renderers: Vec::new(),
     };
@@ -2313,6 +2418,7 @@ fn editor_on_one_track(clips: Vec<Clip>) -> Editor {
         filters: vec![],
         chapters: Vec::new(),
         annotations: Vec::new(),
+        zooms: Vec::new(),
         analyzers: Vec::new(),
         renderers: Vec::new(),
     };
@@ -2572,6 +2678,7 @@ fn render_editor(tracks: Vec<(u64, Vec<Clip>)>) -> Editor {
             label: "Ten".to_string(),
         }],
         annotations: Vec::new(),
+        zooms: Vec::new(),
         analyzers: Vec::new(),
         renderers: Vec::new(),
     };
@@ -2668,6 +2775,7 @@ fn each_pair_of_cuts_on_a_grid_leaves_one_clip_that_plays() {
             filters: vec![],
             chapters: Vec::new(),
             annotations: Vec::new(),
+            zooms: Vec::new(),
             analyzers: Vec::new(),
             renderers: Vec::new(),
         };

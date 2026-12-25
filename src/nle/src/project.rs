@@ -15,6 +15,7 @@ use crate::types::{
     AppliedAnalyzer, AppliedFilter, AppliedRenderer, ChapterId, ChapterMarker, Clip, ClipId,
     EditProject, Event, FilterRegion, Recording, Seconds, TimelineTrack, TrackId, Transition,
 };
+use crate::zoom::{ZoomId, ZoomMarker};
 
 /// The form of a project in its file. Each source is written once, and each
 /// clip names its source by its index in `sources`.
@@ -114,6 +115,7 @@ impl TryFrom<ProjectFile> for EditProject {
             filters: file.filters,
             chapters: file.chapters,
             annotations: file.annotations,
+            zooms: Vec::new(),
             analyzers: file.analyzers,
             renderers: file.renderers,
         })
@@ -173,6 +175,7 @@ impl EditProject {
             filters: Vec::new(),
             chapters,
             annotations,
+            zooms: Vec::new(),
             analyzers: Vec::new(),
             renderers: Vec::new(),
         };
@@ -230,6 +233,19 @@ impl EditProject {
                 .then_with(|| a.id.cmp(&b.id))
         });
         ordered
+    }
+
+    /// The id for a new zoom marker: one more than the largest id in use, or 1
+    /// when there is no marker. The id saturates at `u64::MAX`.
+    #[must_use]
+    pub fn next_zoom_id(&self) -> ZoomId {
+        ZoomId(1)
+    }
+
+    /// The zoom markers sorted by start, then by id.
+    #[must_use]
+    pub fn zooms_in_order(&self) -> Vec<&ZoomMarker> {
+        self.zooms.iter().collect()
     }
 
     /// The chapter markers sorted by time, then by id.

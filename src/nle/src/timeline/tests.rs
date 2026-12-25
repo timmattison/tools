@@ -631,6 +631,7 @@ fn sized(width: u16, height: u16) -> Arc<Recording> {
         events: Vec::new(),
         chapters: Vec::new(),
         annotations: Vec::new(),
+        zooms: Vec::new(),
     })
 }
 

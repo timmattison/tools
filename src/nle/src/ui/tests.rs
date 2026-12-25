@@ -63,6 +63,7 @@ pub(super) fn fixture() -> LoadedRecording {
                 .collect(),
             chapters: Vec::new(),
             annotations: Vec::new(),
+            zooms: Vec::new(),
         },
         metadata: RecordingMetadata {
             file_path: FIXTURE_PATH.into(),
