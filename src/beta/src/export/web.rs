@@ -1464,6 +1464,33 @@ for (const { className, style } of overlay ? overlay.children : []) {
     }
 
     #[test]
+    fn a_dim_area_goes_under_a_box_and_an_arrow_and_these_go_under_a_text_under_node() {
+        // In the order of the start: a text, an arrow, a row range, and a box.
+        let notes: Vec<serde_json::Value> =
+            serde_json::from_str(ANNOTATIONS_JSON).expect("valid json");
+        let highlights: Vec<serde_json::Value> =
+            serde_json::from_str(HIGHLIGHTS_JSON).expect("valid json");
+        let [rows, boxed, arrow] = &highlights[..] else {
+            panic!("one highlight of each kind: {highlights:?}")
+        };
+        let list = serde_json::json!([notes[0], arrow, rows, boxed]).to_string();
+        let elements = overlay_elements(&recording_with_highlights(&list));
+        let classes: Vec<&str> = elements
+            .iter()
+            .filter_map(|element| element["className"].as_str())
+            .collect();
+        assert_eq!(
+            classes,
+            [
+                "highlight highlight-rows",
+                "highlight highlight-arrow",
+                "highlight highlight-box",
+                "annotation"
+            ]
+        );
+    }
+
+    #[test]
     fn a_fade_longer_than_half_the_annotation_reaches_full_opacity_under_node() {
         let mut recording = recording_with_annotations();
         // The overlay annotation lasts 1 s, from 1 s to 2 s, with a fade of 5 s.
