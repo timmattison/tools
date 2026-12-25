@@ -172,6 +172,47 @@ async fn the_watch_of_one_folder_does_not_end_the_watch_of_another_one() {
     assert_change(&mut watch, "the inner folder").await;
 }
 
+/// A watcher that tells of no event. It calls the function at the start of each
+/// watch, thus a test can change the files at that moment.
+struct AtEachWatch<F>(F);
+
+impl<F: FnMut(&Path) -> notify::Result<()>> Watcher for AtEachWatch<F> {
+    fn new<E: notify::EventHandler>(_: E, _: notify::Config) -> notify::Result<Self> {
+        unreachable!("the test makes the watcher")
+    }
+
+    fn watch(&mut self, path: &Path, _: RecursiveMode) -> notify::Result<()> {
+        (self.0)(path)
+    }
+
+    fn unwatch(&mut self, _: &Path) -> notify::Result<()> {
+        unreachable!("no watch ends before its watcher")
+    }
+
+    fn kind() -> notify::WatcherKind {
+        notify::WatcherKind::NullWatcher
+    }
+}
+
+/// The watch of the nearest directory above the folder does not tell of a directory
+/// that came before it, and that directory has no watch.
+#[test]
+fn a_parent_that_comes_during_the_start_gives_a_notice() {
+    let root = tempfile::tempdir().expect("a temporary folder");
+    let plugin = root.path().join("target/release/plugin");
+    let (changes, seen) = tokio::sync::watch::channel(());
+    let mut quiet = AtEachWatch(|_: &Path| Ok(()));
+    watch_folder(&mut quiet, &plugin, &changes).expect("a watch");
+    assert!(!seen.has_changed().expect("a sender"), "nothing changed");
+
+    let mut build = AtEachWatch(|_: &Path| {
+        fs::create_dir_all(root.path().join("target")).expect("the parent");
+        Ok(())
+    });
+    watch_folder(&mut build, &plugin, &changes).expect("a watch");
+    assert!(seen.has_changed().expect("a sender"), "a new parent");
+}
+
 /// The load reads the files. If the watch told of a read, each load started the
 /// next one.
 #[test]
