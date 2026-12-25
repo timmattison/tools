@@ -1509,7 +1509,8 @@ impl FilterRegistry {
     ///
     /// A project from `EditProject::from_recording` with no filter renders a
     /// recording equal to its source, when the chapters, the annotations, and the
-    /// zooms of the source are in time order and none is after its duration.
+    /// zooms of the source are in time order, no chapter is after its duration, and
+    /// each annotation and each zoom starts before it and ends at or before it.
     ///
     /// # Errors
     /// Returns `NleError::InvalidProject` when the project breaks a rule of
