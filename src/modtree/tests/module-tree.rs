@@ -1,18 +1,18 @@
 //! `holds_test` follows each `mod` item of a target, and finds each form of a
-//! test.
+//! test. `files` follows the same items, and gives each file.
 //!
 //! Each case writes its own tree into its own temporary directory.
 
 use std::fs;
 
-use modtree::{holds_test, Error};
+use modtree::{files, holds_test, Error};
 use tempfile::TempDir;
 
 /// The body of a file with one test.
 const TEST: &str = "#[test]\nfn works() {}\n";
 
-/// Writes `files` below a new directory, and asks about its `main.rs`.
-fn ask(files: &[(&str, &str)]) -> Result<bool, Error> {
+/// Writes `files` below a new directory.
+fn tree(files: &[(&str, &str)]) -> TempDir {
     let temp = TempDir::new().expect("a temporary directory is created");
     for (path, content) in files {
         let path = temp.path().join(path);
@@ -20,7 +20,29 @@ fn ask(files: &[(&str, &str)]) -> Result<bool, Error> {
             .expect("the directory of the file is created");
         fs::write(path, content).expect("the file is written");
     }
-    holds_test(&temp.path().join("main.rs"))
+    temp
+}
+
+/// Writes `files` below a new directory, and asks if its `main.rs` holds a test.
+fn ask(files: &[(&str, &str)]) -> Result<bool, Error> {
+    holds_test(&tree(files).path().join("main.rs"))
+}
+
+/// Writes `content` below a new directory, and gives the files of the module
+/// tree of its `main.rs`, relative to that directory.
+fn reached(content: &[(&str, &str)]) -> Vec<String> {
+    let temp = tree(content);
+    let root = temp.path().canonicalize().expect("the directory is there");
+    files(&root.join("main.rs"))
+        .expect("the tree is complete")
+        .iter()
+        .map(|file| {
+            file.strip_prefix(&root)
+                .unwrap_or_else(|_| panic!("{} is not below {}", file.display(), root.display()))
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect()
 }
 
 /// Asserts that the tree `files` holds a test.
@@ -359,5 +381,53 @@ fn a_cycle_of_included_files_ends() {
             ("main.rs", "include!(\"a.rs\");"),
             ("a.rs", "include!(\"a.rs\");"),
         ],
+    );
+}
+
+#[test]
+fn the_files_of_a_tree_are_each_file_that_a_mod_item_or_an_include_reaches() {
+    let found = reached(&[
+        (
+            "main.rs",
+            "mod a; mod b; include!(\"c.in\"); #[path = \"b/../d-e.rs\"] mod d;",
+        ),
+        ("a.rs", "mod inner;"),
+        ("a/inner.rs", ""),
+        ("b/mod.rs", ""),
+        ("c.in", ""),
+        ("orphan.rs", ""),
+        ("a/orphan.rs", ""),
+        ("d-e.rs", ""),
+    ]);
+    assert_eq!(
+        found,
+        [
+            "a.rs",
+            "a/inner.rs",
+            "b/mod.rs",
+            "c.in",
+            "d-e.rs",
+            "main.rs"
+        ]
+    );
+}
+
+#[test]
+fn a_test_does_not_stop_the_walk_that_gives_the_files() {
+    let found = reached(&[
+        ("main.rs", "#[test] fn works() {}\nmod a;"),
+        ("a.rs", "macro_rules! m { ($name:ident) => { mod $name; } }\ninclude!(concat!(\"x\", \".rs\"));\nmod b;"),
+        ("a/b.rs", TEST),
+    ]);
+    assert_eq!(found, ["a.rs", "a/b.rs", "main.rs"]);
+}
+
+#[test]
+fn the_files_of_a_tree_with_a_missing_module_are_an_error() {
+    let temp = tree(&[("main.rs", "#[test] fn works() {}\nmod gone;")]);
+    let error = files(&temp.path().join("main.rs")).expect_err("no file holds the module");
+    assert!(
+        matches!(&error, Error::MissingModule { module, .. } if module == "gone"),
+        "{error:?}"
     );
 }

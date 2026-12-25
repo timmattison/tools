@@ -100,6 +100,16 @@ pub fn holds_test(root: &Path) -> Result<bool, Error> {
     Ok(false)
 }
 
+/// Each file of the module tree of the target whose root file is `root`.
+///
+/// # Errors
+///
+/// Returns the errors of [`holds_test`].
+pub fn files(root: &Path) -> Result<BTreeSet<PathBuf>, Error> {
+    let _ = root;
+    Ok(BTreeSet::new())
+}
+
 /// One file of the tree.
 struct SourceFile {
     path: PathBuf,
