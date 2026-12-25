@@ -83,7 +83,6 @@ impl AllowedPackage {
 /// The packages of this workspace that can have more than one test target.
 pub const ALLOWED_SPLIT_TESTS: &[AllowedPackage] = &[
     AllowedPackage::issue_971("bm"),
-    AllowedPackage::issue_971("claude-transcript"),
 ];
 
 /// Everything that can stop the audit from reaching a verdict.

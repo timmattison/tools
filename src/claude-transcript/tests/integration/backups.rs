@@ -1,10 +1,4 @@
 //! Behavior tests for the rule that finds the machine backups.
-#![deny(unsafe_code)]
-#![warn(clippy::pedantic)]
-#![allow(
-    clippy::unwrap_used,
-    reason = "every unwrap in this file is an assertion, not an unhandled error"
-)]
 
 use std::fs;
 use std::path::{Path, PathBuf};

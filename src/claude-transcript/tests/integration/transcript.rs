@@ -1,10 +1,4 @@
 //! Behavior tests for the public API of `claude-transcript`.
-#![deny(unsafe_code)]
-#![warn(clippy::pedantic)]
-#![allow(
-    clippy::unwrap_used,
-    reason = "every unwrap in this file is an assertion, not an unhandled error"
-)]
 
 use std::ffi::OsStr;
 use std::path::Path;
