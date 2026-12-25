@@ -217,3 +217,34 @@ fn a_text_annotation_that_does_not_parse_names_the_bad_key() {
     value["style"]["background"] = json!("red");
     assert_eq!(parse_error(value), "the color \"red\" is not #rrggbb");
 }
+
+/// The JSON of an annotation that shows `highlight`.
+fn highlight_json(highlight: &serde_json::Value) -> serde_json::Value {
+    json!({
+        "start": 1.5,
+        "duration": 3.0,
+        "highlight": highlight,
+        "transition": {"kind": "fade", "seconds": 0.25}
+    })
+}
+
+#[test]
+fn each_highlight_parses_from_the_json_contract_and_serializes_back() {
+    for highlight in [
+        json!({"kind": "rows", "first_row": 5, "last_row": 10}),
+        json!({
+            "kind": "box", "first_row": 2, "last_row": 6, "first_column": 4, "last_column": 30,
+            "color": "#ff5555"
+        }),
+        json!({"kind": "arrow", "row": 3, "column": 12, "direction": "up", "color": "#ffd75f"}),
+        json!({"kind": "arrow", "row": 3, "column": 12, "direction": "down", "color": "#ffd75f"}),
+        json!({"kind": "arrow", "row": 3, "column": 12, "direction": "left", "color": "#ffd75f"}),
+        json!({"kind": "arrow", "row": 3, "column": 12, "direction": "right", "color": "#ffd75f"}),
+    ] {
+        let value = highlight_json(&highlight);
+        let parsed = serde_json::from_value::<Annotation>(value.clone());
+        let written =
+            parsed.map(|annotation| serde_json::to_value(annotation).expect("serializes"));
+        assert_eq!(written.map_err(|error| error.to_string()), Ok(value));
+    }
+}
