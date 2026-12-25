@@ -26,7 +26,7 @@ use gitscratch::testing::{path_at_or_above, DetachedGitDirRepo};
 /// The exit code `gitnuke` leaves behind when it finds no repository.
 ///
 /// Spelled out here rather than read from the binary, the way
-/// `tests/integration.rs` spells out the whole set: the number is a contract
+/// `cli.rs` spells out the whole set: the number is a contract
 /// callers script against, and a copy that followed the binary around would pin
 /// nothing.
 const NOT_IN_REPO: i32 = 1;
