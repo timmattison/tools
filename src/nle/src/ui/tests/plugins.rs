@@ -10,6 +10,7 @@ use crate::plugins::fixtures::{host, install_in, CONFORMANCE, IN_PLACE_FORM, SPA
 use crate::types::{FilterKind, FilterOptions};
 
 mod analyzers;
+mod development;
 mod filters;
 mod install;
 mod renderers;
@@ -94,14 +95,22 @@ impl Window {
     /// Runs the tasks of the app until the page does not hold `text`, which it
     /// shows during work of the plugins.
     async fn gone(&mut self, text: &str) {
-        tokio::time::timeout(PLUGIN_WORK_LIMIT, async {
-            while self.html().contains(text) {
+        self.page_until(&format!("no {text:?}"), |page| !page.contains(text))
+            .await;
+    }
+
+    /// Runs the tasks of the app until the page obeys `done`. `what` tells a person
+    /// what the page must show.
+    async fn page_until(&mut self, what: &str, done: impl Fn(&str) -> bool) {
+        let end = tokio::time::timeout(PLUGIN_WORK_LIMIT, async {
+            while !done(&self.html()) {
                 self.dom.wait_for_work().await;
                 self.render();
             }
-        })
-        .await
-        .unwrap_or_else(|_| panic!("the page holds {text:?} after {PLUGIN_WORK_LIMIT:?}"));
+        });
+        if end.await.is_err() {
+            panic!("not {what} after {PLUGIN_WORK_LIMIT:?}: {}", self.html());
+        }
     }
 
     /// Applies `edits` to the project of `loaded`, as a panel does.
@@ -268,14 +277,21 @@ fn plugins_root() -> Element {
     }
 }
 
+impl PluginsInput {
+    /// The input of a root with the plugins of `store` and with `document`.
+    fn new(store: PluginStore, document: Option<Document>) -> Self {
+        Self {
+            store,
+            document: Rc::new(RefCell::new(document)),
+            plugins: Rc::default(),
+            loaded: Rc::default(),
+        }
+    }
+}
+
 /// A window of `plugins_root` with the plugins of `home` and with `document`.
 fn plugins_window(home: &Home, document: Option<Document>) -> (Window, PluginsInput) {
-    let input = PluginsInput {
-        store: home.store(),
-        document: Rc::new(RefCell::new(document)),
-        plugins: Rc::default(),
-        loaded: Rc::default(),
-    };
+    let input = PluginsInput::new(home.store(), document);
     let dom = VirtualDom::new(plugins_root).with_root_context(input.clone());
     (Window::of(dom), input)
 }

@@ -32,6 +32,7 @@ pub(super) type HostFn = fn() -> Result<&'static Host, &'static HostError>;
 #[derive(Clone)]
 pub struct PluginStore {
     directory: Option<PathBuf>,
+    development: Vec<PathBuf>,
     settings: Option<PathBuf>,
     host: HostFn,
     downloader: Downloader,
@@ -44,6 +45,7 @@ impl PluginStore {
     pub fn new(directory: Option<PathBuf>, settings: Option<PathBuf>, host: HostFn) -> Self {
         Self {
             directory,
+            development: Vec::new(),
             settings,
             host,
             downloader: Downloader::default(),
@@ -55,6 +57,19 @@ impl PluginStore {
     pub(crate) fn with_downloader(mut self, downloader: Downloader) -> Self {
         self.downloader = downloader;
         self
+    }
+
+    /// This store with the plugins of the development `folders`.
+    #[must_use]
+    pub fn with_development(mut self, folders: Vec<PathBuf>) -> Self {
+        self.development = folders;
+        self
+    }
+
+    /// The development folders, in the order of the flags.
+    #[must_use]
+    pub fn development(&self) -> &[PathBuf] {
+        &self.development
     }
 
     /// The store of the user who runs the editor.
