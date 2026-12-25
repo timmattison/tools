@@ -619,17 +619,17 @@ fn a_test_module_in_a_file_of_its_own_is_read() {
     assert_eq!(
         found(&report),
         [
-            (None, Duration::from_secs(3)),
             (None, Duration::from_secs(4)),
+            (None, Duration::from_secs(3)),
         ],
         "{report}"
     );
     assert_eq!(
         report.files(),
         [
-            "src/one/src/worker.rs",
-            "src/one/src/worker/tests.rs",
             "src/one/src/worker/tests/support.rs",
+            "src/one/src/worker/tests.rs",
+            "src/one/src/worker.rs",
         ]
         .map(PathBuf::from)
     );

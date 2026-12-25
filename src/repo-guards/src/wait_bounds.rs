@@ -12,10 +12,10 @@
 //! A time is a limit of a wait in three positions:
 //!
 //! - It is an argument of a call whose name has one of [`WAIT_WORDS`], or of a
-//!   function of the test files that waits for that parameter. The guard finds
+//!   function of the test code that waits for that parameter. The guard finds
 //!   those functions by their bodies, so a helper with a different name does not
 //!   hide its limit.
-//! - It is added to an instant, which makes a deadline.
+//! - It is added to a read of the clock, which makes a deadline.
 //! - A comparison sets it against an elapsed time.
 //!
 //! A time in any other position passes: sample data, virtual time, an option of
@@ -26,8 +26,19 @@
 //! least time of a run.
 //!
 //! One rule reads a name and not a position. A `Duration` constant with one of
-//! [`LIMIT_WORDS`] in its name, which no test file uses, is judged by its name,
+//! [`LIMIT_WORDS`] in its name, which no test code uses, is judged by its name,
 //! because it has no position.
+//!
+//! # Virtual time
+//!
+//! A test of a state machine reads the clock one time. It makes each later
+//! instant from that variable, as in `start + Duration::from_secs(2)`, and it
+//! gives the instant to the code under test. No time passes. The source of a
+//! deadline can be the same, so the sum alone does not tell them apart. A time
+//! that is added to an instant in a variable is thus a limit only when the test
+//! uses the sum as a deadline: it compares the sum with a read of the clock, it
+//! subtracts a read of the clock from the sum and waits for the result, or it
+//! gives the sum to a call that waits. A `+=` on an instant is always a deadline.
 //!
 //! # The names that pass
 //!
@@ -41,25 +52,35 @@
 //! # What a name means
 //!
 //! A bare name, and a path that starts from `Self` or `self`, means the item of
-//! its file, or else the items of the other files. The guard does not resolve a
-//! different qualifier, thus such a path can mean the item of each file. The
-//! shortest time of a constant wins. Two items with one name can thus refuse a
-//! correct test, and a rename of one of them removes the report. The initializer
-//! of a constant never means that constant.
+//! its file, or else the items of the other files. The files below `tests` are
+//! one set, and the test code below `src` is a different one, because an
+//! integration test cannot name an item of a `#[cfg(test)]` module.
+//!
+//! The guard does not resolve a different qualifier, thus such a path can mean
+//! the item of each file. The shortest time of a constant wins. Two items with
+//! one name can thus refuse a correct test, and a rename of one of them removes
+//! the report. The initializer of a constant never means that constant.
 //!
 //! # What is read
 //!
-//! The guard reads the files below `src/<crate>/tests` that
-//! [`git_env_sweep::source_files`] gives. It parses each file, and it parses the
-//! body of each macro call too, because most waits are in an `assert!`. It
-//! refuses a file that does not parse, and it refuses a workspace with no test
-//! file, because "no wait is too short" and "no file was read" look the same in
-//! a log. The `#[cfg(test)]` modules below `src` are the work of issue #965.
+//! The guard reads two parts of each crate, out of the files that
+//! [`git_env_sweep::source_files`] gives:
+//!
+//! - Each file below `src/<crate>/tests`.
+//! - The test code below `src/<crate>/src`: each item that only a test build
+//!   compiles, for example a `#[cfg(test)] mod tests { … }`, and each file that
+//!   such an item declares. The other items of the same file are product code,
+//!   and a short time is correct there.
+//!
+//! It parses the body of each macro call too, because most waits are in an
+//! `assert!`. It refuses a file that does not parse, and it refuses a workspace
+//! with no test code, because "no wait is too short" and "no file was read" look
+//! the same in a log.
 //!
 //! # What this guard does not prove
 //!
 //! It reports a time that it can compute from the literals, the constants, and
-//! the arithmetic of the test files of one crate. These limits stay out of its
+//! the arithmetic of the test code of one crate. These limits stay out of its
 //! view:
 //!
 //! - A time that comes out of a struct field, an `if`, a `match`, the fallback of
@@ -67,6 +88,12 @@
 //! - A limit with no `Duration`: the number of the turns of a loop, the integer
 //!   argument of `libc::poll`, and the loop of a shell script.
 //! - A limit in a file of a different language.
+//! - A deadline from an instant in a variable that goes through a struct field or
+//!   a closure before the test compares it with the clock.
+//! - Test code below `src` that is smaller than an item: a method with a
+//!   `#[cfg(test)]` in an `impl` of the product, and a statement with one. A
+//!   module that a feature also compiles, as `any(test, feature = "testing")`
+//!   does, is product code for this guard.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -80,7 +107,7 @@ use syn::parse::Parser;
 use syn::punctuated::Punctuated;
 use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
-use syn::{BinOp, Block, Expr, FnArg, Lit, Member, Pat, Token, Type};
+use syn::{BinOp, Block, Expr, FnArg, Item, Lit, Member, Meta, Pat, Token, Type};
 use thiserror::Error;
 
 use crate::git_env_sweep::{self, GitEnvSweepError};
@@ -117,6 +144,9 @@ const SHARED_LIMIT: &str = "EVENT_BOUND";
 /// The directory of a member that holds its test files.
 const TESTS: &str = "tests";
 
+/// The directory of a member that holds its library and its binaries.
+const SOURCE: &str = "src";
+
 const NANOS_PER_MICRO: f64 = 1e3;
 const NANOS_PER_MILLI: f64 = 1e6;
 const NANOS_PER_SEC: f64 = 1e9;
@@ -131,19 +161,19 @@ pub enum WaitBoundsError {
     #[error("cannot read the set of source files: {0}")]
     ReadSet(#[from] GitEnvSweepError),
 
-    /// No workspace member holds a test file.
+    /// No workspace member holds test code.
     #[error(
-        "found no test file in {members} workspace members, so this guard proves nothing; make \
-         sure that the workspace manifest names the members and that their test files are below \
-         `{TESTS}`"
+        "found no test code in {members} workspace members, so this guard proves nothing; make \
+         sure that the workspace manifest names the members, and that their tests are in files \
+         below `{TESTS}` or in `#[cfg(test)]` modules below `{SOURCE}`"
     )]
     NoTestFiles {
         /// The number of the members that the audit looked in.
         members: usize,
     },
 
-    /// A test file could not be read from disk.
-    #[error("cannot read the test file {}: {source}", path.display())]
+    /// A file could not be read from disk.
+    #[error("cannot read {}: {source}", path.display())]
     ReadSource {
         /// The file that could not be read.
         path: PathBuf,
@@ -151,7 +181,7 @@ pub enum WaitBoundsError {
         source: io::Error,
     },
 
-    /// A test file was read but is not valid Rust.
+    /// A file was read but is not valid Rust.
     #[error(
         "cannot parse {} as Rust: {source}; a file this guard cannot read is a file it cannot \
          vouch for",
@@ -259,8 +289,8 @@ impl Report {
         &self.offenders
     }
 
-    /// Each file that the audit read, relative to the repository root and
-    /// sorted.
+    /// Each file in which the audit read test code, relative to the repository
+    /// root and sorted.
     #[must_use]
     pub fn files(&self) -> &[PathBuf] {
         &self.files
@@ -272,14 +302,14 @@ impl fmt::Display for Report {
         if self.offenders.is_empty() {
             return write!(
                 f,
-                "Read {} test files; no wait has a time limit below {MINIMUM:?}.",
+                "Read the test code of {} files; no wait has a time limit below {MINIMUM:?}.",
                 self.files.len()
             );
         }
 
         writeln!(
             f,
-            "Read {} test files; {} time limits of waits are below {MINIMUM:?}.",
+            "Read the test code of {} files; {} time limits of waits are below {MINIMUM:?}.",
             self.files.len(),
             self.offenders.len()
         )?;
@@ -305,13 +335,13 @@ impl fmt::Display for Report {
     }
 }
 
-/// Read each test file of the workspace at `repo_root`, and report each wait
+/// Read the test code of the workspace at `repo_root`, and report each wait
 /// whose time limit is below [`MINIMUM`].
 ///
 /// # Errors
 ///
 /// Returns [`WaitBoundsError`] when the set of files cannot be read, when it
-/// holds no test file, or when a file cannot be read or parsed.
+/// holds no test code, or when a file cannot be read or parsed.
 pub fn audit(repo_root: &Path) -> Result<Report, WaitBoundsError> {
     let sources = git_env_sweep::source_files(repo_root)?;
     let members = workspace_lints::members(repo_root).map_err(GitEnvSweepError::from)?;
@@ -319,18 +349,20 @@ pub fn audit(repo_root: &Path) -> Result<Report, WaitBoundsError> {
     let mut files = Vec::new();
     let mut offenders = Vec::new();
     for member in &members {
-        let tests = member.strip_prefix(repo_root).unwrap_or(member).join(TESTS);
-        let paths: Vec<PathBuf> = sources
-            .iter()
-            .filter(|path| path.starts_with(&tests))
-            .cloned()
-            .collect();
-        let parsed = paths
-            .iter()
-            .map(|path| parse(&repo_root.join(path)))
-            .collect::<Result<Vec<_>, _>>()?;
-        offenders.extend(short_waits(&paths, &parsed));
-        files.extend(paths);
+        let member = member.strip_prefix(repo_root).unwrap_or(member);
+        let read = |tree: &str| {
+            let tree = member.join(tree);
+            sources
+                .iter()
+                .filter(|path| path.starts_with(&tree))
+                .map(|path| Ok((path.clone(), parse(&repo_root.join(path))?)))
+                .collect::<Result<Vec<_>, WaitBoundsError>>()
+        };
+        for tree in [read(TESTS)?, test_code(repo_root, read(SOURCE)?)?] {
+            let (paths, trees): (Vec<_>, Vec<_>) = tree.into_iter().unzip();
+            offenders.extend(short_waits(&paths, &trees));
+            files.extend(paths);
+        }
     }
 
     if files.is_empty() {
@@ -341,6 +373,87 @@ pub fn audit(repo_root: &Path) -> Result<Report, WaitBoundsError> {
     files.sort();
     offenders.sort_by(|a, b| (&a.path, a.line).cmp(&(&b.path, b.line)));
     Ok(Report { files, offenders })
+}
+
+/// The test code of `files`, which are the files below the `src` of one crate.
+/// Each path is relative to `repo_root`.
+///
+/// A file of the result holds only its test code. A file that a test-only `mod`
+/// declares is test code as a whole, and so is each file that such a file
+/// declares.
+fn test_code(
+    repo_root: &Path,
+    files: Vec<(PathBuf, syn::File)>,
+) -> Result<Vec<(PathBuf, syn::File)>, WaitBoundsError> {
+    let modules_of = |path: &Path, tree: &syn::File| {
+        git_env_sweep::modules_of(&repo_root.join(path), &tree.items)
+    };
+    let sources: BTreeSet<PathBuf> = files.iter().map(|(path, _)| path.clone()).collect();
+    let mut found = BTreeMap::new();
+    let mut declared = Vec::new();
+    for (path, mut tree) in files {
+        tree.items.retain_mut(keep_test_code);
+        if !tree.items.is_empty() {
+            declared.extend(modules_of(&path, &tree)?);
+            found.insert(path, tree);
+        }
+    }
+
+    let mut whole = BTreeSet::new();
+    while let Some(file) = declared.pop() {
+        let path = file.strip_prefix(repo_root).unwrap_or(&file).to_path_buf();
+        // A `#[path]` can name a file below `tests`, which the audit reads as a
+        // part of the integration tests.
+        if sources.contains(&path) && whole.insert(path.clone()) {
+            let tree = parse(&file)?;
+            declared.extend(modules_of(&path, &tree)?);
+            found.insert(path, tree);
+        }
+    }
+    Ok(found.into_iter().collect())
+}
+
+/// Removes the product code from `item`, and tells if test code stays.
+fn keep_test_code(item: &mut Item) -> bool {
+    let attributes = match item {
+        Item::Const(item) => &item.attrs,
+        Item::Fn(item) => &item.attrs,
+        Item::Impl(item) => &item.attrs,
+        Item::Macro(item) => &item.attrs,
+        Item::Mod(item) => &item.attrs,
+        Item::Static(item) => &item.attrs,
+        Item::Trait(item) => &item.attrs,
+        // No other item holds a wait or a time.
+        _ => return false,
+    };
+    let is_test_only = attributes.iter().any(|attribute| {
+        attribute.path().is_ident("cfg")
+            && attribute
+                .parse_args()
+                .is_ok_and(|predicate| needs_test(&predicate))
+    });
+    if is_test_only {
+        return true;
+    }
+    let Item::Mod(module) = item else {
+        return false;
+    };
+    module.content.as_mut().is_some_and(|(_, items)| {
+        items.retain_mut(keep_test_code);
+        !items.is_empty()
+    })
+}
+
+/// Tells if the `cfg` predicate is false in each build that is not a test build:
+/// it is `test`, or an `all` with a part that needs `test`.
+fn needs_test(predicate: &Meta) -> bool {
+    match predicate {
+        Meta::Path(path) => path.is_ident("test"),
+        Meta::List(list) if list.path.is_ident("all") => list
+            .parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)
+            .is_ok_and(|parts| parts.iter().any(needs_test)),
+        _ => false,
+    }
 }
 
 /// The syntax tree of the file at `path`.
@@ -481,8 +594,14 @@ enum Value {
     /// An elapsed time: a `Duration`, or a number of units of so many
     /// nanoseconds.
     Elapsed { unit: Option<f64> },
-    /// A point in time.
+    /// A read of the clock, at the place of the expression.
+    Now,
+    /// An instant in a variable: the start of a wait, or the start of virtual
+    /// time.
     Instant,
+    /// An instant that is this time after an instant in a variable. A parameter
+    /// that is an instant is such a value too, because its argument can be one.
+    Later(Box<Value>),
     /// A parameter of the function. One unit of its argument gives so many
     /// nanoseconds, and `None` means that the parameter is not a time yet.
     Parameter { index: usize, unit: Option<f64> },
@@ -502,6 +621,7 @@ impl Value {
                 index,
                 unit: Some(own.unwrap_or(1.0) * unit),
             },
+            Self::Later(time) => time.times_unit(unit),
             _ => Self::Unknown,
         }
     }
@@ -527,6 +647,7 @@ impl Value {
                 Self::Time(known)
             }
             Self::Unknown if has_word(name, &ELAPSED_WORDS) => Self::Elapsed { unit: None },
+            Self::Now => Self::Instant,
             value => value,
         }
     }
@@ -592,10 +713,14 @@ impl Operation {
     /// The result for two values. When one side is unknown, the result is the
     /// longest time that the other side permits.
     fn apply(self, left: Value, right: Value) -> Value {
-        use Value::{Elapsed, Instant, Number, Parameter, Time, Unknown};
+        use Value::{Elapsed, Instant, Later, Now, Number, Parameter, Time, Unknown};
         match (self, left, right) {
-            (Self::Subtract, Instant, Instant) => Elapsed { unit: None },
-            (_, Instant, _) => Unknown,
+            (Self::Subtract, Later(time), Now) => *time,
+            (Self::Subtract, Now | Instant, Now | Instant | Later(_)) => Elapsed { unit: None },
+            (Self::Add, Instant | Later(_), time @ (Time(_) | Parameter { .. })) => {
+                Later(Box::new(time))
+            }
+            (_, Now | Instant | Later(_), _) => Unknown,
             // No side of a product of two numbers is the time.
             (Self::Multiply | Self::Divide, Number(a), Number(b)) => {
                 Number(a.combine(b, self, false))
@@ -842,7 +967,7 @@ impl<'a> Scope<'a> {
                 .map_or(Value::Unknown, |argument| self.evaluate(argument))
         };
         match name.as_str() {
-            "now" => Value::Instant,
+            "now" => Value::Now,
             "Some" | "from" => argument(),
             "new" if qualifier(&call.func).is_some_and(|name| name == "Duration") => {
                 let nanos = call
@@ -870,8 +995,16 @@ impl<'a> Scope<'a> {
             return operation.apply(receiver, self.evaluate(argument));
         }
         match name.as_str() {
-            "elapsed" | "duration_since" | "saturating_duration_since" => {
-                Value::Elapsed { unit: None }
+            "elapsed" => Value::Elapsed { unit: None },
+            "duration_since" | "saturating_duration_since" | "checked_duration_since" => {
+                let from = call
+                    .args
+                    .first()
+                    .map_or(Value::Unknown, |from| self.evaluate(from));
+                match Operation::Subtract.apply(receiver, from) {
+                    Value::Unknown => Value::Elapsed { unit: None },
+                    value => value,
+                }
             }
             "as_secs" | "as_secs_f64" | "as_secs_f32" => receiver.in_unit(NANOS_PER_SEC),
             "as_millis" => receiver.in_unit(NANOS_PER_MILLI),
@@ -970,6 +1103,7 @@ impl<'a> Walk<'a> {
                     self.grew = true;
                 }
             }
+            Value::Later(time) => self.limit(*time, expr, role),
             _ => {}
         }
     }
@@ -1038,18 +1172,23 @@ impl<'a> Walk<'a> {
         }
     }
 
-    /// The time that `expr` adds to an instant.
+    /// The time that `expr` adds to a read of the clock, or with `+=` to an
+    /// instant.
     fn deadline<'e>(&self, expr: &'e Expr) -> Option<&'e Expr> {
         let (instant, time) = match expr {
-            Expr::Binary(binary) if matches!(binary.op, BinOp::Add(_) | BinOp::AddAssign(_)) => {
+            Expr::Binary(binary) if matches!(binary.op, BinOp::Add(_)) => {
                 (&*binary.left, &*binary.right)
+            }
+            Expr::Binary(binary) if matches!(binary.op, BinOp::AddAssign(_)) => {
+                let is_instant = self.evaluate(&binary.left) == Value::Instant;
+                return is_instant.then_some(&*binary.right);
             }
             Expr::MethodCall(call) if call.method == "checked_add" => {
                 (&*call.receiver, call.args.first()?)
             }
             _ => return None,
         };
-        (self.evaluate(instant) == Value::Instant).then_some(time)
+        (self.evaluate(instant) == Value::Now).then_some(time)
     }
 
     /// Walks a function with `block` as its body.
@@ -1082,7 +1221,10 @@ fn parameter(name: &str, ty: &Type, index: usize) -> Value {
         return Value::Elapsed { unit: None };
     }
     if mentions(ty, "Instant") {
-        return Value::Instant;
+        return Value::Later(Box::new(Value::Parameter {
+            index,
+            unit: Some(1.0),
+        }));
     }
     Value::Parameter {
         index,
@@ -1179,19 +1321,21 @@ impl<'ast> Visit<'ast> for Walk<'_> {
         if self.asserted
             && matches!(
                 self.evaluate(larger),
-                Value::Elapsed { .. } | Value::Instant
+                Value::Elapsed { .. } | Value::Now | Value::Instant
             )
         {
             // The least time of a run, or a deadline that is in the past.
             return self.visit_expr(larger);
         }
         for (measured, limit) in [(smaller, larger), (larger, smaller)] {
-            if let Value::Elapsed { unit } = self.evaluate(measured) {
-                let value = match unit {
-                    Some(unit) => self.evaluate(limit).times_unit(unit),
-                    None => self.evaluate(limit),
-                };
-                self.limit(value, limit, Role::Comparison);
+            let value = self.evaluate(limit);
+            match self.evaluate(measured) {
+                Value::Elapsed { unit: Some(unit) } => {
+                    self.limit(value.times_unit(unit), limit, Role::Comparison);
+                }
+                Value::Elapsed { unit: None } => self.limit(value, limit, Role::Comparison),
+                Value::Now => self.limit(value, limit, Role::Deadline),
+                _ => {}
             }
         }
         visit::visit_expr_binary(self, node);
