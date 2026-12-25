@@ -9,12 +9,6 @@
 
 #![cfg(unix)]
 
-#[expect(
-    dead_code,
-    reason = "each test binary uses a different part of the shared helpers"
-)]
-mod support;
-
 use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::os::fd::AsRawFd;
@@ -23,11 +17,12 @@ use std::path::{Path, PathBuf};
 use std::process::Output;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use crate::support::{
+    self, code, daemons_of, process_is_gone, stderr, wait_until, Fixture, REQUEST_TIMEOUT,
+    WAIT_BOUND,
+};
 use gitscratch::testing::executable::write_executable;
 use lg::place::LOCK_FILE_NAME;
-use support::{
-    code, daemons_of, process_is_gone, stderr, wait_until, Fixture, REQUEST_TIMEOUT, WAIT_BOUND,
-};
 
 /// The arguments of a request that must work after the fix.
 const REQUEST: &[&str] = &["-c", "1", "--name", "after", "--timeout", REQUEST_TIMEOUT];

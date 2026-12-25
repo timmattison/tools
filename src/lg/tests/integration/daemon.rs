@@ -1,11 +1,10 @@
 //! End-to-end tests of lg with a real daemon.
 //!
 //! Each test has its own `LG_DIR` and the life limit of `LIFE_LIMIT`. The
-//! fixture lock makes the tests of this file run one at a time.
+//! fixture lock makes these tests and the tests of `lock_refusal.rs` run one at a
+//! time.
 
 #![cfg(unix)]
-
-mod support;
 
 use std::fs;
 use std::io::Write;
@@ -19,14 +18,14 @@ use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use crate::support::{
+    self, busy_threads, code, daemons_of, process_is_gone, stderr, stdout, wait_until, Fixture,
+    LIFE_LIMIT, REQUEST_TIMEOUT, WAIT_BOUND,
+};
 use lg::ids::Uid;
 use lg::place::LgDir;
 use lg::process::current_uid;
 use serde_json::{json, Value};
-use support::{
-    busy_threads, code, daemons_of, process_is_gone, stderr, stdout, wait_until, Fixture,
-    LIFE_LIMIT, REQUEST_TIMEOUT, WAIT_BOUND,
-};
 
 /// The bound for a daemon that the life limit must end.
 const LIFE_LIMIT_WAIT: Duration = testwait::EVENT_BOUND;
