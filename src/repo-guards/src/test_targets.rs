@@ -87,7 +87,6 @@ pub const ALLOWED_SPLIT_TESTS: &[AllowedPackage] = &[
     AllowedPackage::issue_971("grind"),
     AllowedPackage::issue_971("httpfile"),
     AllowedPackage::issue_971("msgs"),
-    AllowedPackage::issue_971("nle"),
 ];
 
 /// Everything that can stop the audit from reaching a verdict.
