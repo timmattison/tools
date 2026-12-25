@@ -347,21 +347,26 @@ const CALLOUT_FOREGROUND: HexColor = HexColor::from_rgb(0x1e, 0x1e, 0x1e);
 const SUBTITLE_BACKGROUND: HexColor = HexColor::from_rgb(0, 0, 0);
 /// The white text of the subtitle bar.
 const SUBTITLE_FOREGROUND: HexColor = HexColor::from_rgb(0xff, 0xff, 0xff);
+/// The color of the arrow pointer: the yellow of the callout box.
+const ARROW_COLOR: HexColor = CALLOUT_BACKGROUND;
 /// The length of the fade of each preset.
 const PRESET_FADE_SECONDS: f64 = 0.25;
 
-/// A starting point for an annotation: a position, a style, and a transition.
+/// A starting point for an annotation: the look of a text with its position, or
+/// a highlight, and a transition.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AnnotationPreset {
     /// A yellow box over the terminal.
     CalloutBox,
     /// A black band below the terminal.
     SubtitleBar,
+    /// A yellow arrow that points at a cell from the right.
+    ArrowPointer,
 }
 
 impl AnnotationPreset {
     /// Each preset, in the order that a list shows them.
-    pub const ALL: [Self; 2] = [Self::CalloutBox, Self::SubtitleBar];
+    pub const ALL: [Self; 3] = [Self::CalloutBox, Self::SubtitleBar, Self::ArrowPointer];
 
     /// The name of the preset for a person.
     #[must_use]
@@ -369,10 +374,12 @@ impl AnnotationPreset {
         match self {
             Self::CalloutBox => "Callout box",
             Self::SubtitleBar => "Subtitle bar",
+            Self::ArrowPointer => "Arrow pointer",
         }
     }
 
-    /// The content of an annotation with this preset and `text`.
+    /// The content of an annotation with this preset and `text`. The arrow
+    /// pointer is a highlight, which holds no text, thus it drops `text`.
     #[must_use]
     pub fn content(self, text: String) -> AnnotationContent {
         let transition = AnnotationTransition::Fade {
@@ -399,6 +406,14 @@ impl AnnotationPreset {
                     corner_radius: 0.0,
                 },
             }),
+            Self::ArrowPointer => AnnotationShape::Highlight {
+                highlight: Highlight::Arrow {
+                    row: 1,
+                    column: 2,
+                    direction: ArrowDirection::Left,
+                    color: ARROW_COLOR,
+                },
+            },
         };
         AnnotationContent { shape, transition }
     }
