@@ -178,11 +178,6 @@ const HTML_TEMPLATE: &str = r#"<!DOCTYPE html>
         }
         {%- endif %}
         {%- if zooms %}
-        /* A transform makes the scroll area of the page larger, also where the
-           `clip-path` of the terminal hides it. */
-        .terminal-container {
-            overflow: clip;
-        }
         /* The dim of the zooms is under the highlights. */
         .zoom-overlay {
             position: absolute;
@@ -599,12 +594,17 @@ const HTML_TEMPLATE: &str = r#"<!DOCTYPE html>
                     element.style.visibility = weight > 0 ? 'visible' : 'hidden';
                 }
                 const { style } = this.host;
+                const container = this.host.parentNode.style;
                 if (!(scale > 1)) {
+                    container.overflow = 'visible';
                     style.transform = 'none';
                     style.clipPath = 'none';
                     style.pointerEvents = 'auto';
                     return;
                 }
+                // A transform makes the scroll area of the page larger, also where
+                // the `clip-path` of the terminal hides it.
+                container.overflow = 'clip';
                 style.transform = `translate(${x}px, ${y}px) scale(${scale})`;
                 // xterm.js finds the cell of the pointer with the cell size before
                 // the transform, thus a scaled terminal gets no pointer.
