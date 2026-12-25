@@ -5,6 +5,11 @@ edition.workspace = true
 license = "MIT"
 description = "Draws pictures of the work in the Claude Code transcripts"
 
+[[bin]]
+name = "ccviz"
+path = "src/main.rs"
+test = false
+
 [dependencies]
 buildinfo.workspace = true
 childenv.workspace = true

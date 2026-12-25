@@ -10,6 +10,7 @@ path = "src/lib.rs"
 [[bin]]
 name = "swt"
 path = "src/main.rs"
+test = false
 
 [dependencies]
 buildinfo.workspace = true

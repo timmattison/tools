@@ -6,6 +6,7 @@ edition.workspace = true
 [[bin]]
 name = "rr"
 path = "src/main.rs"
+test = false
 
 [dependencies]
 buildinfo.workspace = true

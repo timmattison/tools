@@ -6,6 +6,7 @@ edition.workspace = true
 [[bin]]
 name = "reposize"
 path = "src/main.rs"
+test = false
 
 [dependencies]
 buildinfo.workspace = true

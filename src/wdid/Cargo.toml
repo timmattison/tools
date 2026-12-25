@@ -13,6 +13,7 @@ path = "src/lib.rs"
 [[bin]]
 name = "wdid"
 path = "src/main.rs"
+test = false
 
 [dependencies]
 brush-parser.workspace = true
