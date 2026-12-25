@@ -631,7 +631,9 @@ fn load_refuses_a_chapter_with_a_negative_time() {
 
 // Tests of the annotation markers.
 
-use crate::annotation::{Annotation, AnnotationId, AnnotationMarker, AnnotationPreset};
+use crate::annotation::{
+    Annotation, AnnotationId, AnnotationMarker, AnnotationPreset, AnnotationTransition,
+};
 
 fn annotation(id: u64, start: f64, duration: f64, text: &str) -> AnnotationMarker {
     AnnotationMarker {
@@ -751,6 +753,68 @@ fn validate_refuses_a_duplicate_id_a_zero_duration_and_a_bad_content() {
 
     project.annotations = vec![annotation(1, project.duration() + 100.0, 1.0, "late")];
     project.validate().unwrap();
+}
+
+/// An annotation marker that shows `highlight`, from its JSON form.
+fn highlight(id: u64, highlight: &serde_json::Value) -> AnnotationMarker {
+    serde_json::from_value(serde_json::json!({
+        "id": id, "start": 1.0, "duration": 1.0,
+        "highlight": highlight, "transition": {"kind": "instant"},
+    }))
+    .expect("a highlight parses")
+}
+
+#[test]
+fn validate_checks_the_region_of_each_kind_of_highlight() {
+    use serde_json::json;
+    let boxed = |first_row, last_row, first_column, last_column| {
+        json!({
+            "kind": "box", "first_row": first_row, "last_row": last_row,
+            "first_column": first_column, "last_column": last_column, "color": "#ffd75f",
+        })
+    };
+    let mut project = valid_project();
+    for (bad, message) in [
+        (
+            json!({"kind": "rows", "first_row": 10, "last_row": 5}),
+            "annotation 3: the first row 10 is after the last row 5",
+        ),
+        (
+            boxed(4, 3, 1, 2),
+            "annotation 3: the first row 4 is after the last row 3",
+        ),
+        (
+            boxed(1, 2, 9, 8),
+            "annotation 3: the first column 9 is after the last column 8",
+        ),
+    ] {
+        project.annotations = vec![highlight(3, &bad)];
+        let result = project.validate();
+        assert!(
+            matches!(&result, Err(NleError::InvalidProject(text)) if text == message),
+            "{message}: {result:?}"
+        );
+    }
+
+    // A region of one row or of one cell is good, and each cell can have an arrow.
+    project.annotations = vec![
+        highlight(1, &json!({"kind": "rows", "first_row": 5, "last_row": 5})),
+        highlight(2, &boxed(3, 3, 7, 7)),
+        highlight(
+            3,
+            &json!({
+                "kind": "arrow", "row": 0, "column": 65535, "direction": "left",
+                "color": "#ffd75f",
+            }),
+        ),
+    ];
+    project.validate().unwrap();
+
+    project.annotations[0].content.transition = AnnotationTransition::Fade { seconds: 0.0 };
+    assert_eq!(
+        invalid_message(&project),
+        "annotation 1: the fade time 0 s is not above 0"
+    );
 }
 
 /// The file of a project from before the analyzers has no key for them.
