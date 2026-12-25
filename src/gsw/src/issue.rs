@@ -188,7 +188,25 @@ pub(crate) fn run(shell: &OsStr, steps: &Steps, workdir: &Path) -> IssueOutcome 
 }
 
 /// Run `steps` in `workdir`, with the two files of each run in `scratch`, and
-/// stop waiting after `deadline`.
+/// stop waiting after `deadline`. [`press`] holds the rules of the steps.
+fn run_in(
+    shell: &OsStr,
+    steps: &Steps,
+    workdir: &Path,
+    scratch: &Path,
+    deadline: Duration,
+) -> IssueOutcome {
+    let started = Instant::now();
+    press(
+        steps,
+        deadline,
+        || started.elapsed(),
+        |command, wait| run_step(shell, command, workdir, scratch, wait, deadline),
+    )
+}
+
+/// Run `steps` with `run_step`, which gets the command of a step and the
+/// longest time to wait for it. `elapsed` gives the time since the press.
 ///
 /// The steps run in order, and these four rules decide what a step means:
 ///
@@ -205,24 +223,22 @@ pub(crate) fn run(shell: &OsStr, steps: &Steps, workdir: &Path) -> IssueOutcome 
 ///    step does not start, because two commands that open a page at the same
 ///    time are worse than one command that is slow. The message names that step and
 ///    the whole deadline of the press.
-fn run_in(
-    shell: &OsStr,
+fn press(
     steps: &Steps,
-    workdir: &Path,
-    scratch: &Path,
     deadline: Duration,
+    elapsed: impl Fn() -> Duration,
+    mut run_step: impl FnMut(&ShellCommand, Duration) -> StepEnd,
 ) -> IssueOutcome {
-    let started = Instant::now();
     // `saturating_sub` stops at zero. A step that starts with nothing left
     // waits for zero, so it reports "still running" at once.
-    let left = || deadline.saturating_sub(started.elapsed());
-    let mut last = match run_step(shell, &steps.first, workdir, scratch, left(), deadline) {
+    let left = || deadline.saturating_sub(elapsed());
+    let mut last = match run_step(&steps.first, left()) {
         StepEnd::Opened => return IssueOutcome::opened(),
         StepEnd::Failed(outcome) => outcome,
         StepEnd::StillRunning(outcome) => return outcome,
     };
     if let Some(then) = &steps.then {
-        match run_step(shell, then, workdir, scratch, left(), deadline) {
+        match run_step(then, left()) {
             StepEnd::Opened => return IssueOutcome::opened(),
             StepEnd::Failed(outcome) | StepEnd::StillRunning(outcome) => last = outcome,
         }
@@ -326,7 +342,7 @@ mod outcome_tests {
 mod run_tests {
     use super::*;
     use crate::shell::stub_shell::{
-        alive, entries_of, kill_now, StubShell, GAVE_UP_WITHIN, HANG_DEADLINE,
+        alive, entries_of, kill_now, StubShell, GAVE_UP_WITHIN, HANG_SECONDS, PID_FILE, QUIET_HANG,
     };
     use std::sync::mpsc::channel;
     use std::time::Instant;
@@ -405,9 +421,9 @@ mod run_tests {
 
     #[test]
     fn a_pull_request_command_still_running_at_the_deadline_starts_no_second_step() {
-        let stub = StubShell::new(
-            "case \"$2\" in\n  ggsp) echo $$ > <PID_FILE>\n    exec sleep 30 ;;\n  *) exit 0 ;;\nesac",
-        );
+        let stub = StubShell::new(&format!(
+            "case \"$2\" in\n  ggsp) echo $$ > {PID_FILE}\n    exec sleep {HANG_SECONDS} ;;\n  *) exit 0 ;;\nesac",
+        ));
         let workdir = tempfile::tempdir().expect("tempdir");
         let scratch = tempfile::tempdir().expect("tempdir");
         let outcome = run_in(
@@ -415,7 +431,7 @@ mod run_tests {
             &two_steps(),
             workdir.path(),
             scratch.path(),
-            HANG_DEADLINE,
+            QUIET_HANG,
         );
         assert_eq!(
             steps_run(&stub.runs()),
@@ -424,43 +440,71 @@ mod run_tests {
         );
         assert_eq!(
             outcome.message(),
-            Some(format!("ggsp has not finished after {}s", HANG_DEADLINE.as_secs()).as_str()),
+            Some(format!("ggsp has not finished after {}s", QUIET_HANG.as_secs()).as_str()),
         );
         kill_now(stub.wait_for_pid());
     }
 
+    /// The waits that [`press`] gives to the two steps of a press, when the
+    /// first step takes `first_takes` and fails. The test owns the clock, so
+    /// no step runs and no time passes.
+    fn waits_of_two_steps(deadline: Duration, first_takes: Duration) -> Vec<Duration> {
+        let clock = std::cell::Cell::new(Duration::ZERO);
+        let mut waits = Vec::new();
+        let outcome = press(
+            &two_steps(),
+            deadline,
+            || clock.get(),
+            |command, wait| {
+                waits.push(wait);
+                clock.set(clock.get() + first_takes);
+                StepEnd::Failed(IssueOutcome::failed(command.name(), &[], "exit status: 1"))
+            },
+        );
+        assert_eq!(outcome.message(), Some("ggs failed (exit status: 1)"));
+        waits
+    }
+
     #[test]
     fn the_two_steps_share_one_deadline() {
-        // The first step takes 2 s and fails. The second hangs. A second step
-        // with a deadline of its own cannot return before 2 s + 4 s.
         let deadline = Duration::from_secs(4);
-        let stub = StubShell::new(
-            "case \"$2\" in\n  ggsp) sleep 2; exit 1 ;;\n  *) echo $$ > <PID_FILE>\n    exec sleep 30 ;;\nesac",
+        assert_eq!(
+            waits_of_two_steps(deadline, Duration::from_secs(1)),
+            [deadline, Duration::from_secs(3)],
+            "the second step gets what the first step left of the deadline",
         );
+    }
+
+    #[test]
+    fn a_step_that_starts_with_nothing_left_gets_a_wait_of_zero() {
+        let deadline = Duration::from_secs(4);
+        assert_eq!(
+            waits_of_two_steps(deadline, Duration::from_secs(5)),
+            [deadline, Duration::ZERO],
+        );
+    }
+
+    #[test]
+    fn a_second_step_that_hangs_names_the_deadline_of_the_press() {
+        // The first step uses a part of the deadline, so the wait of the second
+        // step is shorter than the deadline that the message must name.
+        let stub = StubShell::new(&format!(
+            "case \"$2\" in\n  ggsp) exit 1 ;;\n  *) echo $$ > {PID_FILE}\n    exec sleep {HANG_SECONDS} ;;\nesac",
+        ));
         let workdir = tempfile::tempdir().expect("tempdir");
         let scratch = tempfile::tempdir().expect("tempdir");
-        let started = Instant::now();
         let outcome = run_in(
             stub.as_shell(),
             &two_steps(),
             workdir.path(),
             scratch.path(),
-            deadline,
+            QUIET_HANG,
         );
-        let elapsed = started.elapsed();
-        let ran_issue_command = steps_run(&stub.runs()).contains(&DEFAULT_ISSUE_COMMAND);
-        if ran_issue_command {
-            kill_now(stub.wait_for_pid());
-        }
-        assert!(
-            elapsed < Duration::from_secs(6),
-            "the press must stop at its own deadline, and it took {elapsed:?}",
+        assert_eq!(
+            outcome.message(),
+            Some(format!("ggs has not finished after {}s", QUIET_HANG.as_secs()).as_str()),
         );
-        let message = outcome.message().expect("a press that hangs must say so");
-        assert!(
-            message.contains("has not finished after 4s"),
-            "the message must name the deadline of the press: {message:?}",
-        );
+        kill_now(stub.wait_for_pid());
     }
 
     #[test]
@@ -538,7 +582,7 @@ mod run_tests {
             &default_steps(),
             workdir.path(),
             scratch.path(),
-            HANG_DEADLINE,
+            QUIET_HANG,
         );
         assert!(
             started.elapsed() < GAVE_UP_WITHIN,
@@ -570,7 +614,7 @@ mod run_tests {
             &default_steps(),
             workdir.path(),
             scratch.path(),
-            HANG_DEADLINE,
+            QUIET_HANG,
         );
         let message = outcome
             .message()
@@ -601,7 +645,7 @@ mod run_tests {
             &default_steps(),
             workdir.path(),
             scratch.path(),
-            HANG_DEADLINE,
+            QUIET_HANG,
         );
         let pid = stub.wait_for_pid();
         assert!(

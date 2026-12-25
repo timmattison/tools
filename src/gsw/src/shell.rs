@@ -1071,7 +1071,7 @@ mod run_tests {
     fn a_run_returns_when_the_shell_exits_and_not_when_its_children_do() {
         // A child the command leaves behind inherits where the output goes. A
         // pipe makes the run wait for end of file, and that child holds the
-        // pipe open after the shell is gone — so the run waited for `sleep 30`
+        // pipe open after the shell is gone — so the run waited for that `sleep`
         // rather than for the shell, with the key held for all of it. A file
         // has no such wait.
         //
@@ -1236,18 +1236,24 @@ pub(crate) mod stub_shell {
     ///
     /// The long bound costs nothing: a probe returns as soon as the shell
     /// exits. It is 60 seconds, as the bound of the child in `testrepo.rs` is.
-    pub(crate) const ANSWER_DEADLINE: Duration = Duration::from_secs(60);
+    pub(crate) const ANSWER_DEADLINE: Duration = testwait::EVENT_BOUND;
 
-    /// The deadline for the stub that hangs.
+    /// The time in which the stub that hangs gives no answer. It is the
+    /// deadline that a test gives to the code under test.
     ///
-    /// This is the one test that waits for a deadline, so the number is small.
+    /// A test that uses it waits for the whole of it, so the number is small.
     /// [`StubShell::new`] pays the slow first start before the test begins, so
     /// a second of it is a second the stub is already running in.
-    pub(crate) const HANG_DEADLINE: Duration = Duration::from_secs(1);
+    pub(crate) const QUIET_HANG: Duration = Duration::from_secs(1);
 
-    /// Longer than [`HANG_DEADLINE`] and far shorter than the `sleep` the
-    /// hanging stub holds. A probe that waits for the shell crosses it.
-    pub(crate) const GAVE_UP_WITHIN: Duration = Duration::from_secs(15);
+    /// The longest that a test waits for an event. It is far shorter than the
+    /// `sleep` the hanging stub holds, so a probe that waits for the shell
+    /// crosses it.
+    pub(crate) const GAVE_UP_WITHIN: Duration = testwait::EVENT_BOUND;
+
+    /// How long the `sleep` of a stub that hangs runs, in seconds. The stub
+    /// outlives all of the waits of a test together, and the test ends it.
+    pub(crate) const HANG_SECONDS: u64 = testwait::PARTNER_LIFE.as_secs();
 
     /// The variable that tells a stub to do nothing and exit.
     ///
@@ -1286,7 +1292,7 @@ pub(crate) mod stub_shell {
     }
 
     /// Where a stub's tail names the file it records its process id in.
-    const PID_FILE: &str = "<PID_FILE>";
+    pub(crate) const PID_FILE: &str = "<PID_FILE>";
 
     /// Where a stub's tail names the file it waits for.
     ///
@@ -1299,11 +1305,11 @@ pub(crate) mod stub_shell {
     /// The bound is the point. A stub that waited for a gate nobody opens holds
     /// the suite for the life of the session, and the test that opens the gate
     /// is exactly the test that can fail before it gets there.
-    const GATE_POLLS: u32 = 200;
+    const GATE_POLLS: u64 = 10 * HANG_SECONDS;
 
     /// How long a stub sleeps between two looks at its gate, in seconds.
     ///
-    /// [`GATE_POLLS`] of these is twenty seconds, which is longer than
+    /// [`GATE_POLLS`] of these is [`HANG_SECONDS`], which is longer than
     /// [`GAVE_UP_WITHIN`] — so a test gives up first, and the stub that ends
     /// after it says which of the two happened.
     const GATE_POLL: &str = "0.1";
@@ -1457,7 +1463,7 @@ pub(crate) mod stub_shell {
         /// `$$` is the shell's own process id, and `exec` keeps it — so the
         /// recorded id is the id of the process that hangs.
         pub(crate) fn hanging() -> Self {
-            Self::new(&format!("echo $$ > {PID_FILE}\nexec sleep 30"))
+            Self::new(&format!("echo $$ > {PID_FILE}\nexec sleep {HANG_SECONDS}"))
         }
 
         /// A stub that starts a child of its own and then waits for it.
@@ -1471,7 +1477,9 @@ pub(crate) mod stub_shell {
         /// hangs — the narrow case, and the one a signal to the direct child
         /// already covers.
         pub(crate) fn hanging_in_a_child() -> Self {
-            Self::new(&format!("sleep 30 &\necho $! > {PID_FILE}\nwait"))
+            Self::new(&format!(
+                "sleep {HANG_SECONDS} &\necho $! > {PID_FILE}\nwait"
+            ))
         }
 
         /// A stub that writes `said` and then never exits.
@@ -1482,7 +1490,7 @@ pub(crate) mod stub_shell {
         /// the deadline arrives.
         pub(crate) fn hanging_after_saying(said: &str) -> Self {
             Self::new(&format!(
-                "printf '%s\\n' {}\necho $$ > {PID_FILE}\nexec sleep 30",
+                "printf '%s\\n' {}\necho $$ > {PID_FILE}\nexec sleep {HANG_SECONDS}",
                 shell_quote(said),
             ))
         }
@@ -1494,7 +1502,9 @@ pub(crate) mod stub_shell {
         /// open long after the stub is gone. `$!` is the child, so the
         /// recorded id is the id of the process that outlives the shell.
         pub(crate) fn outlived_by_a_child() -> Self {
-            Self::new(&format!("sleep 30 &\necho $! > {PID_FILE}\nexit 0"))
+            Self::new(&format!(
+                "sleep {HANG_SECONDS} &\necho $! > {PID_FILE}\nexit 0"
+            ))
         }
 
         /// A stub that writes `said`, waits for its gate, and then exits 0.
@@ -2094,7 +2104,7 @@ pub(crate) mod stub_shell {
 mod probe_tests {
     use super::stub_shell::{
         alive, kill_now, test_process_can_open_the_terminal, wait_until_gone, StubShell,
-        ANSWER_DEADLINE, GAVE_UP_WITHIN, HANG_DEADLINE, TTY_REFUSED,
+        ANSWER_DEADLINE, GAVE_UP_WITHIN, QUIET_HANG, TTY_REFUSED,
     };
     use super::*;
     use crate::issue::DEFAULT_ISSUE_COMMAND;
@@ -2131,7 +2141,7 @@ mod probe_tests {
         let stub = StubShell::hanging();
         let started = Instant::now();
         assert!(
-            !probe_with_deadline(stub.as_shell(), &default_command(), HANG_DEADLINE),
+            !probe_with_deadline(stub.as_shell(), &default_command(), QUIET_HANG),
             "a shell that hangs must report the command absent",
         );
         assert!(
@@ -2154,7 +2164,7 @@ mod probe_tests {
         // deadline exists to prevent.
         let stub = StubShell::hanging_in_a_child();
         assert!(
-            !probe_with_deadline(stub.as_shell(), &default_command(), HANG_DEADLINE),
+            !probe_with_deadline(stub.as_shell(), &default_command(), QUIET_HANG),
             "a shell that hangs must report the command absent",
         );
         let pid = stub.wait_for_pid();
