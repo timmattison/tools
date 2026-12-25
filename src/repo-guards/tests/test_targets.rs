@@ -10,9 +10,10 @@ mod support;
 use std::path::PathBuf;
 
 use repo_guards::test_targets::{
-    audit_with, AllowedPackage, Fault, Offender, Report, TestTargetsError,
+    audit, audit_with, AllowedPackage, Fault, Offender, Report, TestTargetsError,
+    ALLOWED_SPLIT_TESTS,
 };
-use support::write;
+use support::{repository_root, write};
 use tempfile::TempDir;
 
 /// The member of each fixture.
@@ -265,16 +266,16 @@ fn a_file_outside_the_directory_of_a_test_target_is_not_its_module() {
 fn a_harness_on_a_binary_with_no_test_is_refused() {
     let binary = ("src/main.rs", "mod a;\n// #[test]\nfn main() {}\n");
     let module = ("src/a.rs", "const TEXT: &str = \"#[test]\";\n");
-    let empty = Fault::EmptyHarness(MEMBER.to_owned());
+    let empty = || Fault::EmptyHarness(MEMBER.to_owned());
     // The binary that cargo finds, and the one that the manifest names.
-    assert_eq!(faults("", &[binary, module], &[]), [empty.clone()]);
+    assert_eq!(faults("", &[binary, module], &[]), [empty()]);
     assert_eq!(
         faults(
             "\n[[bin]]\nname = \"one\"\npath = \"src/main.rs\"\n",
             &[binary, module],
             &[]
         ),
-        [empty]
+        [empty()]
     );
     // The guard reads each binary of a package.
     assert_eq!(
@@ -379,4 +380,28 @@ fn the_report_names_each_fault_and_its_fix() {
         .expect("the guard gives a verdict")
         .to_string();
     assert!(clean.contains("1 members read"), "{clean}");
+}
+
+/// The lowest count of members that a correct read of this workspace gives.
+const FEWEST_MEMBERS: usize = 100;
+
+#[test]
+fn this_workspace_links_one_test_target_for_each_package() {
+    let report = audit(&repository_root()).expect("the guard gives a verdict");
+    assert!(
+        report.members_examined() >= FEWEST_MEMBERS,
+        "the guard read only {} members",
+        report.members_examined()
+    );
+    assert!(report.is_compliant(), "{report}");
+}
+
+#[test]
+fn each_entry_of_the_allow_list_names_the_issue_that_removes_it() {
+    for AllowedPackage { package, reason } in ALLOWED_SPLIT_TESTS {
+        assert!(
+            reason.contains("issue #"),
+            "`{package}` has no issue: {reason}"
+        );
+    }
 }
