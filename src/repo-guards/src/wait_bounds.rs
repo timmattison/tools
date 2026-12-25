@@ -38,7 +38,8 @@
 //! that is added to an instant in a variable is thus a limit only when the test
 //! uses the sum as a deadline: it compares the sum with a read of the clock, it
 //! subtracts a read of the clock from the sum and waits for the result, or it
-//! gives the sum to a call that waits. A `+=` on an instant is always a deadline.
+//! gives the sum to a call that waits. A `+=` on a variable that holds one read
+//! of the clock is always a deadline.
 //!
 //! # The names that pass
 //!
@@ -1172,8 +1173,8 @@ impl<'a> Walk<'a> {
         }
     }
 
-    /// The time that `expr` adds to a read of the clock, or with `+=` to an
-    /// instant.
+    /// The time that `expr` adds to a read of the clock, or with `+=` to a
+    /// variable that holds one.
     fn deadline<'e>(&self, expr: &'e Expr) -> Option<&'e Expr> {
         let (instant, time) = match expr {
             Expr::Binary(binary) if matches!(binary.op, BinOp::Add(_)) => {
