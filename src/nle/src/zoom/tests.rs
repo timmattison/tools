@@ -3,6 +3,7 @@
 use serde_json::json;
 
 use super::*;
+use crate::types::Recording;
 
 fn content() -> ZoomContent {
     ZoomContent {
@@ -56,6 +57,25 @@ fn a_zoom_has_the_json_form_that_beta_reads() {
         serde_json::to_value(&of_beta).expect("beta writes it"),
         expected
     );
+}
+
+/// `nle` gives a zoom to `beta` only through this key.
+#[test]
+fn a_recording_holds_its_zooms_at_the_key_zooms() {
+    let mut recording = Recording::test_fixture();
+    let value = serde_json::to_value(&recording).expect("a recording serializes");
+    assert!(value.get("zooms").is_none(), "{value}");
+
+    let zoom = Zoom {
+        start: 12.0,
+        duration: 4.0,
+        content: content(),
+    };
+    recording.zooms = vec![zoom.clone()];
+    let value = serde_json::to_value(&recording).expect("a recording serializes");
+    assert_eq!(value.get("zooms"), Some(&json!([zoom])));
+    let parsed: Recording = serde_json::from_value(value).expect("the recording parses");
+    assert_eq!(parsed, recording);
 }
 
 #[test]
