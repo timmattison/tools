@@ -3,12 +3,8 @@
 //! repository, and the cycling flags walk the whole family.
 
 // Mirrors the crate-root attributes in src/main.rs; see "Lint Configuration" in CLAUDE.md.
-#![deny(unsafe_code)]
-#![warn(clippy::pedantic)]
 
-mod support;
-
-use support::{code, cwt, cwt_with_env, headings, parse_listing, stdout, Family};
+use crate::support::{code, cwt, cwt_with_env, headings, parse_listing, stdout, Family};
 
 #[test]
 fn list_includes_the_worktrees_of_every_child_repository() {

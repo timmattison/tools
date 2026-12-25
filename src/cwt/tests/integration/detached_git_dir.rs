@@ -16,15 +16,11 @@
 //! the user where no worktree command works is a one-way trip.
 
 // Mirrors the crate-root attributes in src/main.rs; see "Lint Configuration" in CLAUDE.md.
-#![deny(unsafe_code)]
-#![warn(clippy::pedantic)]
-
-mod support;
 
 use std::path::{Path, PathBuf};
 
+use crate::support::{code, combined, cwt, parse_listing, stdout, target_path};
 use gitscratch::testing::DetachedGitDirRepo;
-use support::{code, combined, cwt, parse_listing, stdout, target_path};
 
 /// The exit code `cwt` uses when it finds no worktree.
 const WORKTREE_NOT_FOUND: i32 = 3;

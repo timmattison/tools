@@ -16,12 +16,8 @@
 //! child's feature worktree from skipping the child and landing on the parent.
 
 // Mirrors the crate-root attributes in src/main.rs; see "Lint Configuration" in CLAUDE.md.
-#![deny(unsafe_code)]
-#![warn(clippy::pedantic)]
 
-mod support;
-
-use support::{code, combined, cwt, target_path, Nest};
+use crate::support::{code, combined, cwt, target_path, Nest};
 
 /// The exit code `cwt` uses when it finds no worktree.
 const WORKTREE_NOT_FOUND: i32 = 3;

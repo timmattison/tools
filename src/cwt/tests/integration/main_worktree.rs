@@ -11,14 +11,10 @@
 //! here.
 
 // Mirrors the crate-root attributes in src/main.rs; see "Lint Configuration" in CLAUDE.md.
-#![deny(unsafe_code)]
-#![warn(clippy::pedantic)]
-
-mod common;
 
 use std::path::Path;
 
-use common::{add_worktree, cwt_main, init_repo, WORKTREE_NOT_FOUND};
+use crate::common::{add_worktree, cwt_main, init_repo, WORKTREE_NOT_FOUND};
 
 /// Asserts that `cwt --main`, run in `from`, printed the path of `expected`.
 ///

@@ -5,12 +5,8 @@
 //! choice permanent without wrapping the command.
 
 // Mirrors the crate-root attributes in src/main.rs; see "Lint Configuration" in CLAUDE.md.
-#![deny(unsafe_code)]
-#![warn(clippy::pedantic)]
 
-mod support;
-
-use support::{code, combined, cwt, cwt_with_env, stdout, target_path, Family};
+use crate::support::{code, combined, cwt, cwt_with_env, stdout, target_path, Family};
 
 #[test]
 fn no_family_lists_only_the_repository_the_user_is_in() {

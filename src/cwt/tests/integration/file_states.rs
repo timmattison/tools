@@ -3,10 +3,6 @@
 //! repositories.
 
 // Mirrors the crate-root attributes in src/main.rs; see "Lint Configuration" in CLAUDE.md.
-#![deny(unsafe_code)]
-#![warn(clippy::pedantic)]
-
-mod support;
 
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
@@ -14,11 +10,11 @@ use std::path::Path;
 
 use tempfile::TempDir;
 
-use gitscratch::testing::DetachedGitDirRepo;
-use support::{
+use crate::support::{
     add_worktree, cwt, cwt_with_env, git, make_repo, path_with_first, pin_git_config, real_git,
     row_of, Family,
 };
+use gitscratch::testing::DetachedGitDirRepo;
 
 /// A canonical path inside a new temporary directory, with the directory.
 fn scratch() -> (TempDir, std::path::PathBuf) {
@@ -91,7 +87,11 @@ fn a_dirty_worktree_shows_its_marks_and_a_clean_one_shows_none() {
 
     let output = cwt(&repo, &[]);
 
-    assert!(output.status.success(), "{}", support::combined(&output));
+    assert!(
+        output.status.success(),
+        "{}",
+        crate::support::combined(&output)
+    );
     assert_eq!(
         row_of(&output, &repo),
         format!("> {} [main] !1 ●2 ○1 ?3", repo.display())
@@ -111,7 +111,11 @@ fn row_after(change: impl FnOnce(&Path)) -> String {
     make_repo(&repo, "main");
     change(&repo);
     let output = cwt(&repo, &[]);
-    assert!(output.status.success(), "{}", support::combined(&output));
+    assert!(
+        output.status.success(),
+        "{}",
+        crate::support::combined(&output)
+    );
     row_of(&output, &repo)
 }
 
@@ -173,7 +177,11 @@ fn each_row_of_a_family_shows_the_state_of_its_own_worktree() {
 
     let output = cwt(&family.at("family"), &[]);
 
-    assert!(output.status.success(), "{}", support::combined(&output));
+    assert!(
+        output.status.success(),
+        "{}",
+        crate::support::combined(&output)
+    );
     let rows = [
         ("family-worktrees/feature", "[feature] ?1"),
         ("family/child-a", "[main] ●1"),
@@ -202,7 +210,11 @@ fn assert_yadm_row_hides_untracked_files(repo: &DetachedGitDirRepo) {
 
     let output = cwt(&git_dir, &[]);
 
-    assert!(output.status.success(), "{}", support::combined(&output));
+    assert!(
+        output.status.success(),
+        "{}",
+        crate::support::combined(&output)
+    );
     let row = row_of(&output, &git_dir);
     assert!(row.ends_with("[main] ○1"), "row was {row:?}");
 }
@@ -256,7 +268,11 @@ fn a_read_that_fails_shows_status_unknown_and_warns_once_for_its_worktree() {
 
     let output = cwt(&repo, &[]);
 
-    assert!(output.status.success(), "{}", support::combined(&output));
+    assert!(
+        output.status.success(),
+        "{}",
+        crate::support::combined(&output)
+    );
     assert!(row_of(&output, &gone).ends_with("[gone] status unknown"));
     assert!(row_of(&output, &broken).ends_with("[broken] status unknown"));
     assert!(row_of(&output, &busy).ends_with("[busy] ?1"));
@@ -273,7 +289,10 @@ fn a_read_that_fails_shows_status_unknown_and_warns_once_for_its_worktree() {
 
     let quiet = cwt(&repo, &["-q"]);
     assert_eq!(stderr_lines(&quiet), Vec::<String>::new());
-    assert_eq!(support::stdout(&quiet), support::stdout(&output));
+    assert_eq!(
+        crate::support::stdout(&quiet),
+        crate::support::stdout(&output)
+    );
 }
 
 #[test]
@@ -288,7 +307,11 @@ fn a_worktree_that_lost_its_git_file_does_not_show_the_state_of_the_repository_a
 
     let output = cwt(&repo, &[]);
 
-    assert!(output.status.success(), "{}", support::combined(&output));
+    assert!(
+        output.status.success(),
+        "{}",
+        crate::support::combined(&output)
+    );
     let row = row_of(&output, &inside);
     assert!(row.ends_with("[inside] status unknown"), "row was {row:?}");
 }
@@ -324,7 +347,11 @@ fn a_status_that_does_not_answer_in_time_shows_status_unknown_and_ends_the_run()
         ],
     );
 
-    assert!(output.status.success(), "{}", support::combined(&output));
+    assert!(
+        output.status.success(),
+        "{}",
+        crate::support::combined(&output)
+    );
     assert!(
         started.elapsed() < testwait::EVENT_BOUND,
         "the run took {:?}",
@@ -348,7 +375,11 @@ fn a_bad_status_limit_warns_once_and_the_list_still_prints() {
 
     let output = cwt_with_env(&repo, &[], &[("CWT_STATUS_TIMEOUT", "abc")]);
 
-    assert!(output.status.success(), "{}", support::combined(&output));
+    assert!(
+        output.status.success(),
+        "{}",
+        crate::support::combined(&output)
+    );
     let lines = stderr_lines(&output);
     let own: Vec<&String> = lines
         .iter()
@@ -403,10 +434,10 @@ fn only_the_list_reads_the_state_of_the_files() {
             &[("PATH", path.to_str().expect("PATH is not UTF-8"))],
         );
         assert_eq!(
-            support::code(&output),
+            crate::support::code(&output),
             exit_code,
             "cwt {args:?}: {}",
-            support::combined(&output)
+            crate::support::combined(&output)
         );
         let reads = shim
             .calls()
@@ -424,7 +455,11 @@ fn only_the_list_reads_the_state_of_the_files() {
         &[],
         &[("PATH", path.to_str().expect("PATH is not UTF-8"))],
     );
-    assert!(output.status.success(), "{}", support::combined(&output));
+    assert!(
+        output.status.success(),
+        "{}",
+        crate::support::combined(&output)
+    );
     let calls = shim.calls();
     for worktree in [repo, here, root.join("one-worktrees/w1")] {
         let own = calls
@@ -474,7 +509,11 @@ fn the_list_does_not_write_the_index() {
 
     let output = cwt(&repo, &[]);
 
-    assert!(output.status.success(), "{}", support::combined(&output));
+    assert!(
+        output.status.success(),
+        "{}",
+        crate::support::combined(&output)
+    );
     assert!(row_of(&output, &repo).ends_with("[main]"));
     assert!(row_of(&output, &linked).ends_with("[linked]"));
     let after: Vec<Vec<u8>> = dirs.iter().map(|dir| index_bytes(dir)).collect();
@@ -497,9 +536,13 @@ fn the_list_does_not_write_the_index() {
 fn the_help_describes_the_marks_the_unknown_status_and_the_time_limit() {
     let (_tmp, root) = scratch();
     let output = cwt(&root, &["--help"]);
-    assert!(output.status.success(), "{}", support::combined(&output));
+    assert!(
+        output.status.success(),
+        "{}",
+        crate::support::combined(&output)
+    );
 
-    let help = support::stdout(&output);
+    let help = crate::support::stdout(&output);
     for text in [
         "!N",
         "●N",

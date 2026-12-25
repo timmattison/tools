@@ -3,10 +3,6 @@
 //! `gh` that they put first on `PATH`, so no test ever talks to GitHub.
 
 // Mirrors the crate-root attributes in src/main.rs; see "Lint Configuration" in CLAUDE.md.
-#![deny(unsafe_code)]
-#![warn(clippy::pedantic)]
-
-mod support;
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -14,7 +10,7 @@ use std::process::Output;
 
 use tempfile::TempDir;
 
-use support::{
+use crate::support::{
     add_worktree, git, lines_of, make_repo, path_with_first, pin_git_config, real_git, row_of,
     stdout,
 };
@@ -606,10 +602,10 @@ fn moving_between_worktrees_never_runs_gh() {
         stub.answer(ONE, &[Pull::own("main", 1)]);
         let output = stub.run(&here, args, &[]);
         assert_eq!(
-            support::code(&output),
+            crate::support::code(&output),
             exit_code,
             "cwt {args:?}: {}",
-            support::combined(&output)
+            crate::support::combined(&output)
         );
         assert!(!stub.ran(), "cwt {args:?} ran gh");
     }

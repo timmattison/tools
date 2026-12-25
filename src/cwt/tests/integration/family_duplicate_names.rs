@@ -4,16 +4,12 @@
 //! for.
 
 // Mirrors the crate-root attributes in src/main.rs; see "Lint Configuration" in CLAUDE.md.
-#![deny(unsafe_code)]
-#![warn(clippy::pedantic)]
-
-mod support;
 
 use std::path::{Path, PathBuf};
 
 use tempfile::TempDir;
 
-use support::{
+use crate::support::{
     add_worktree, code, combined, cwt, git, headings, make_repo, parse_listing, stdout, target_path,
 };
 

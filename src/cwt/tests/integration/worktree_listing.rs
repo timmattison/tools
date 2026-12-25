@@ -6,12 +6,8 @@
 //! rendered line at both sites and would catch the two drifting apart.
 
 // Mirrors the crate-root attributes in src/main.rs; see "Lint Configuration" in CLAUDE.md.
-#![deny(unsafe_code)]
-#![warn(clippy::pedantic)]
 
-mod common;
-
-use common::{
+use crate::common::{
     add_worktree, cwt, cwt_main, init_repo, MULTIPLE_MATCHES, REPO_DIR_NAME, WORKTREE_NOT_FOUND,
 };
 

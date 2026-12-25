@@ -4,12 +4,8 @@
 //! type them: `repository:worktree`.
 
 // Mirrors the crate-root attributes in src/main.rs; see "Lint Configuration" in CLAUDE.md.
-#![deny(unsafe_code)]
-#![warn(clippy::pedantic)]
 
-mod support;
-
-use support::{code, combined, cwt, stdout, target_path, Family};
+use crate::support::{code, combined, cwt, stdout, target_path, Family};
 
 /// The exit code `cwt --help` publishes for an ambiguous name.
 const MULTIPLE_MATCHES: i32 = 6;

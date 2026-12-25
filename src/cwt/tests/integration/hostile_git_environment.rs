@@ -8,14 +8,10 @@
 //! "not found" error. The path in the fixture is the control.
 
 // Mirrors the crate-root attributes in src/main.rs; see "Lint Configuration" in CLAUDE.md.
-#![deny(unsafe_code)]
-#![warn(clippy::pedantic)]
-
-mod common;
 
 use std::process::Stdio;
 
-use common::{add_worktree, init_repo};
+use crate::common::{add_worktree, init_repo};
 use gitscratch::testing::{DecoyRepository, TestRepo};
 
 /// The branch and the directory name of the worktree in both repositories.

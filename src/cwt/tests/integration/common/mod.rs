@@ -2,15 +2,7 @@
 //!
 //! Every end-to-end test needs the same three things: a throwaway repository,
 //! a worktree beside it, and a way to run the binary somewhere inside them.
-//! They live here so that a second test target does not copy them.
-//!
-//! Cargo compiles this module separately into each test binary, so a helper
-//! that only one target calls looks unused to the other. That is what the
-//! blanket `dead_code` allow is for; it is not hiding a helper nobody calls.
-#![allow(
-    dead_code,
-    reason = "cargo compiles this module into each test binary separately, so a helper only one target calls looks unused to the others"
-)]
+//! They live here so that a second test file does not copy them.
 
 use std::path::{Path, PathBuf};
 use std::process::{Output, Stdio};
