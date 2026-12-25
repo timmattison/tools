@@ -1,6 +1,6 @@
 //! Tests that run the built `whyslow` binary.
 //!
-//! No test here reads this Mac. The one test that does is `tests/this-mac.rs`,
+//! No test here reads this Mac. The one test that does is `this_mac.rs`,
 //! and it reads through the library.
 
 use std::process::Output;

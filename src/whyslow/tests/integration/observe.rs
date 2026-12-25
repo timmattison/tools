@@ -2,7 +2,7 @@
 //!
 //! Every fact is a plain value that the test states. No test here runs `ps`,
 //! calls the kernel, reads a process, or reads a clock. The one test that
-//! reads the real Mac is `tests/this-mac.rs`.
+//! reads the real Mac is `this_mac.rs`.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet, VecDeque};

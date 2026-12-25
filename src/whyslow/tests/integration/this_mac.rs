@@ -3,7 +3,7 @@
 //! It runs `observe` over the Mac that runs the tests, with the real `ps`, the
 //! real kernel calls, and a real sleep of one second. It states only the
 //! shapes that hold on any Mac: the numbers differ on each run. Each rule that
-//! `observe` feeds has tests over plain values in `tests/observe.rs`. This
+//! `observe` feeds has tests over plain values in `observe.rs`. This
 //! test proves that the reader of the Mac answers each question of the trait
 //! with a value that those rules can use.
 

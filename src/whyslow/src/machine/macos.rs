@@ -23,7 +23,7 @@
 //!   arguments of each process.
 //!
 //! Nothing here is a pure function, so no unit test covers this module. The
-//! test `tests/this-mac.rs` reads this Mac and holds the shape of the result.
+//! test `tests/integration/this_mac.rs` reads this Mac and holds the shape of the result.
 //! Each rule that this module feeds is a pure function with tests of its own.
 
 use std::collections::{HashMap, HashSet};
