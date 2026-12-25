@@ -300,6 +300,13 @@ const HTML_TEMPLATE: &str = r#"<!DOCTYPE html>
             };
         }
 
+        // The layer of an annotation. A dim area goes under a box and an arrow, and
+        // these go under a text. Thus a dim area never makes another annotation dim.
+        function layerOf(annotation) {
+            if (!annotation.highlight) return 2;
+            return annotation.highlight.kind === 'rows' ? 0 : 1;
+        }
+
         // The annotations over and beside the terminal. A text above or below goes
         // into a band. An overlay text and a highlight go over the screen.
         class AnnotationLayer {
@@ -311,7 +318,9 @@ const HTML_TEMPLATE: &str = r#"<!DOCTYPE html>
                 let bandAbove = null;
                 let bandBelow = null;
                 let overlay = null;
-                const list = Array.isArray(annotations) ? annotations : [];
+                // The sort is stable, thus in one layer a later annotation is on top.
+                const list = Array.isArray(annotations) ? [...annotations] : [];
+                list.sort((one, other) => layerOf(one) - layerOf(other));
                 for (const annotation of list) {
                     if (!(Number.isFinite(annotation.start) && annotation.start >= 0)) continue;
                     if (!(Number.isFinite(annotation.duration) && annotation.duration > 0)) continue;
@@ -1461,6 +1470,105 @@ for (const { className, style } of overlay ? overlay.children : []) {
             value.as_object_mut().expect("an object").extend(keys);
         }
         assert_eq!(elements, expected);
+    }
+
+    /// The JSON of an annotation from 1 s for 2 s that shows `highlight`.
+    fn highlight_json(highlight: &serde_json::Value) -> serde_json::Value {
+        serde_json::json!({
+            "start": 1.0, "duration": 2.0, "highlight": highlight,
+            "transition": {"kind": "fade", "seconds": 5.0},
+        })
+    }
+
+    #[test]
+    fn the_tip_of_an_arrow_touches_the_edge_of_its_cell_under_node() {
+        // The cell of row 3 and column 12 is from 120 px to 130 px, and from
+        // 60 px to 80 px. The tip is 60 px to the right of `left`, and 10 px
+        // below `top`. The arrow turns around it.
+        for (direction, left, top, transform) in [
+            ("up", "65px", "70px", "rotate(270deg)"),
+            ("down", "65px", "50px", "rotate(90deg)"),
+            ("left", "70px", "60px", "rotate(180deg)"),
+            ("right", "60px", "60px", "rotate(0deg)"),
+        ] {
+            let arrow = serde_json::json!({
+                "kind": "arrow", "row": 3, "column": 12, "direction": direction,
+                "color": "#ffd75f",
+            });
+            let list = serde_json::json!([highlight_json(&arrow)]).to_string();
+            let [element] = &overlay_elements(&recording_with_highlights(&list))[..] else {
+                panic!("{direction}: not one element")
+            };
+            assert_eq!(element["left"], left, "{direction}");
+            assert_eq!(element["top"], top, "{direction}");
+            assert_eq!(element["transform"], transform, "{direction}");
+        }
+    }
+
+    #[test]
+    fn a_region_outside_the_screen_gets_the_last_row_and_the_last_column_under_node() {
+        // The screen has 24 rows and 80 columns. `beta` does not check a region,
+        // thus the last box ends before its start, and it gets its first cell.
+        let boxed = |first_row, last_row, first_column, last_column| {
+            serde_json::json!({
+                "kind": "box", "first_row": first_row, "last_row": last_row,
+                "first_column": first_column, "last_column": last_column, "color": "#ff5555",
+            })
+        };
+        for (region, left, top, width, height) in [
+            (boxed(22, 99, 78, 999), "778px", "438px", "24px", "44px"),
+            (boxed(50, 60, 100, 200), "788px", "458px", "14px", "24px"),
+            (boxed(9, 2, 8, 3), "78px", "178px", "14px", "24px"),
+        ] {
+            let list = serde_json::json!([highlight_json(&region)]).to_string();
+            let [element] = &overlay_elements(&recording_with_highlights(&list))[..] else {
+                panic!("{region}: not one element")
+            };
+            let seen = ["left", "top", "width", "height"].map(|key| element[key].clone());
+            assert_eq!(seen, [left, top, width, height], "{region}");
+        }
+    }
+
+    #[test]
+    fn a_highlight_shows_only_at_its_time_and_a_resize_moves_it_under_node() {
+        let rows = serde_json::json!({"kind": "rows", "first_row": 5, "last_row": 10});
+        let list = serde_json::json!([highlight_json(&rows)]).to_string();
+        // The fade of 5 s lasts half the highlight, 1 s, thus 2 s has full opacity.
+        let epilogue = r#"
+const { style } = document.getElementById('terminal').children[0].children[0];
+for (const time of [0.5, 1.5, 2, 2.5, 3]) {
+    player.seekTo(time);
+    console.log(`${style.opacity} ${style.visibility}`);
+}
+player.terminal.rows = 12;
+player.annotationLayer.layout();
+console.log(style.background);
+"#;
+        let lines = run_node(&recording_with_highlights(&list), epilogue);
+        assert_eq!(
+            lines,
+            [
+                "0 hidden",
+                "0.5 visible",
+                "1 visible",
+                "0.5 visible",
+                "0 hidden",
+                "linear-gradient(rgba(0, 0, 0, 0.6) 200px, transparent 200px, \
+                 transparent 440px, rgba(0, 0, 0, 0.6) 440px)",
+            ]
+        );
+    }
+
+    #[test]
+    fn an_annotation_with_a_highlight_and_a_text_does_not_parse() {
+        let mut value: serde_json::Value =
+            serde_json::from_str(HIGHLIGHTS_JSON).expect("valid json");
+        value[0]["text"] = serde_json::json!("Look here");
+        let error = serde_json::from_value::<Vec<Annotation>>(value).expect_err("a refused list");
+        assert_eq!(
+            error.to_string(),
+            "an annotation cannot hold a `text` and a `highlight`: make two annotations"
+        );
     }
 
     #[test]
