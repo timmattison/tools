@@ -10,8 +10,8 @@ use dioxus_core::{ElementId, Mutation};
 
 use super::{rows_of, AnnotationsPanel, Document, Form, PositionChoice, TransitionChoice};
 use crate::annotation::{
-    AnnotationId, AnnotationMarker, AnnotationPosition, AnnotationPreset, AnnotationTransition,
-    HexColor,
+    AnnotationContent, AnnotationId, AnnotationMarker, AnnotationPosition, AnnotationPreset,
+    AnnotationShape, AnnotationTransition, ArrowDirection, HexColor, Highlight,
 };
 use crate::editor::Edit;
 use crate::pipeline::FilterRegistry;
@@ -710,4 +710,62 @@ fn an_undo_of_a_drag_does_not_give_back_a_time_that_a_person_typed_before_the_dr
     assert_eq!(saved.start.get(), 10.0);
     assert_eq!(saved.duration.get(), 5.0);
     assert_eq!(saved.content.text().text, "Typed");
+}
+
+/// A color that no preset has.
+const RED: HexColor = HexColor::from_rgb(0xff, 0x55, 0x55);
+
+/// One highlight of each kind.
+const HIGHLIGHTS: [Highlight; 3] = [
+    Highlight::Rows {
+        first_row: 5,
+        last_row: 10,
+    },
+    Highlight::Box {
+        first_row: 2,
+        last_row: 6,
+        first_column: 4,
+        last_column: 30,
+        color: RED,
+    },
+    Highlight::Arrow {
+        row: 3,
+        column: 12,
+        direction: ArrowDirection::Up,
+        color: RED,
+    },
+];
+
+/// The marker of `highlight` from 1 s for 2 s, with a fade.
+fn highlight_marker(highlight: Highlight) -> AnnotationMarker {
+    AnnotationMarker {
+        id: AnnotationId(1),
+        start: seconds(1.0),
+        duration: seconds(2.0),
+        content: AnnotationContent {
+            shape: AnnotationShape::Highlight { highlight },
+            transition: AnnotationTransition::Fade { seconds: 0.5 },
+        },
+    }
+}
+
+#[test]
+fn the_list_shows_the_kind_and_the_place_of_each_highlight() {
+    for (highlight, kind, place) in [
+        (HIGHLIGHTS[0], "Row range", "rows 5 to 10"),
+        (HIGHLIGHTS[1], "Box", "rows 2 to 6, columns 4 to 30"),
+        (HIGHLIGHTS[2], "Arrow", "points up at row 3, column 12"),
+    ] {
+        let mut panel = Panel::open();
+        panel.apply(Edit::AddAnnotation {
+            annotation: highlight_marker(highlight),
+        });
+        let page = panel.html();
+        for expected in [
+            format!(r#"<span class="annotation-text">{kind}</span>"#),
+            format!(r#"<span class="annotation-place">{place}</span>"#),
+        ] {
+            assert!(page.contains(&expected), "{expected}: {page}");
+        }
+    }
 }
