@@ -1,15 +1,12 @@
 //! Black-box tests of the `ff` binary, through its real command line: the
 //! output, the summary on standard error, and the exit status.
 
-#[path = "common/tree.rs"]
-mod tree;
-
 use std::io::Read;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Output, Stdio};
 
-use tree::{sorted, Tree};
+use crate::common::tree::{sorted, Tree};
 
 /// A command for the built `ff`, with no inherited git environment.
 fn ff(args: &[&str]) -> std::process::Command {

@@ -4,13 +4,8 @@
 //! that gets the fault does not reach the kernel, as an interrupted system
 //! call does nothing. A walk that treats `EINTR` as a fatal error thus loses
 //! each subtree that an interruption reaches, and these tests fail against
-//! it. `tests/sigusr1.rs` tells why a real signal cannot make this failure on
+//! it. `sigusr1.rs` tells why a real signal cannot make this failure on
 //! a local disk.
-
-#[path = "common/faulty.rs"]
-mod faulty;
-#[path = "common/tree.rs"]
-mod tree;
 
 use std::collections::HashMap;
 use std::io;
@@ -18,11 +13,11 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 
-use faulty::{errno, Call, Fault, Faulty, UnknownTypes};
+use crate::common::faulty::{errno, Call, Fault, Faulty, UnknownTypes};
+use crate::common::tree::{count_entries, sorted, Found, Tree};
 use ff::fs::RealFs;
 use ff::pattern::{Case, Matcher};
 use ff::walk::{walk, Options, WalkRoot};
-use tree::{count_entries, sorted, Found, Tree};
 
 fn glob(pattern: &str) -> Matcher {
     Matcher::glob(pattern, Case::Insensitive).expect("a valid glob")

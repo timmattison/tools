@@ -1,12 +1,9 @@
 //! The walk, on real directory trees.
 
-#[path = "common/tree.rs"]
-mod tree;
-
+use crate::common::tree::{count_entries, sorted, Found, Tree};
 use ff::fs::RealFs;
 use ff::pattern::{Case, Matcher};
 use ff::walk::{walk, Options, WalkRoot};
-use tree::{count_entries, sorted, Found, Tree};
 
 fn glob(pattern: &str) -> Matcher {
     Matcher::glob(pattern, Case::Insensitive).expect("a valid glob")

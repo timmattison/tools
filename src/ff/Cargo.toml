@@ -20,6 +20,8 @@ regex.workspace = true
 
 [dev-dependencies]
 childenv.workspace = true
+# Starts the test binary again for a test that changes its own process.
+gitscratch = { workspace = true, features = ["testing"] }
 tempfile.workspace = true
 
 [lints]

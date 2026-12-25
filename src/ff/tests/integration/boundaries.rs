@@ -1,18 +1,13 @@
 //! Where the walk stops: a pruned directory, a directory on another device,
 //! and a File Provider directory.
 
-#[path = "common/faulty.rs"]
-mod faulty;
-#[path = "common/tree.rs"]
-mod tree;
-
 use std::path::Path;
 
-use faulty::{Call, Fault, Faulty};
+use crate::common::faulty::{Call, Fault, Faulty};
+use crate::common::tree::{sorted, Found, Tree};
 use ff::fs::RealFs;
 use ff::pattern::{Case, Matcher};
 use ff::walk::{is_cloud_directory, walk, Options, WalkRoot};
-use tree::{sorted, Found, Tree};
 
 fn glob(pattern: &str) -> Matcher {
     Matcher::glob(pattern, Case::Insensitive).expect("a valid glob")

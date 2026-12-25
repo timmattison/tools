@@ -4024,6 +4024,7 @@ dependencies = [
  "buildinfo",
  "childenv",
  "clap",
+ "gitscratch",
  "globset",
  "libc",
  "rayon",
@@ -4196,6 +4197,7 @@ dependencies = [
  "anyhow",
  "buildinfo",
  "clap",
+ "gitscratch",
  "rand 0.9.5",
 ]
 

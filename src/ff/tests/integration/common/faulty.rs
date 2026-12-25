@@ -5,11 +5,6 @@
 //! what the kernel does with an interrupted call: the call does nothing and
 //! gives `EINTR`, thus the same call can be done again.
 
-#![allow(
-    dead_code,
-    reason = "each test binary includes this module and uses a different part of it"
-)]
-
 use std::ffi::OsStr;
 use std::io;
 use std::path::{Path, PathBuf};

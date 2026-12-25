@@ -1,17 +1,14 @@
 //! The plan of a search of the whole machine: one walk of the data volume, and
 //! no directory of it left out.
 
-#[path = "common/tree.rs"]
-mod tree;
-
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
+use crate::common::tree::{sorted, Found, Tree};
 use ff::fs::RealFs;
 use ff::pattern::{Case, Matcher};
 use ff::plan::{plan_machine, Firmlink, Firmlinks, Mount, SkipReason, SkippedMount};
 use ff::walk::{walk, Options};
-use tree::{sorted, Found, Tree};
 
 /// A part of the firmlink map of a real Mac, in the form of the file.
 const FIRMLINKS: &str = "/Applications\tApplications\n\

@@ -1,20 +1,15 @@
 //! What the walk does when a call fails: each failure goes into one class of
 //! the report, and no failure stops the walk of the other subtrees.
 
-#[path = "common/faulty.rs"]
-mod faulty;
-#[path = "common/tree.rs"]
-mod tree;
-
 use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
-use faulty::{errno, Call, Faulty, UnknownTypes};
+use crate::common::faulty::{errno, Call, Faulty, UnknownTypes};
+use crate::common::tree::{sorted, Found, Tree};
 use ff::fs::RealFs;
 use ff::pattern::{Case, Matcher};
 use ff::walk::{walk, Options, WalkRoot};
-use tree::{sorted, Found, Tree};
 
 fn glob(pattern: &str) -> Matcher {
     Matcher::glob(pattern, Case::Insensitive).expect("a valid glob")

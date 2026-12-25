@@ -5,30 +5,31 @@
 //! signal to the process many times during the walk, and asserts that the walk
 //! still finds each planted file.
 //!
-//! A signal handler belongs to the whole process. Cargo builds one binary for
-//! each file in `tests/`, thus this handler cannot reach a test in another
-//! file. This file holds one test only, so no other test of this binary can
-//! see the handler either.
+//! A signal handler belongs to the whole process, and each signal goes to the
+//! whole process too. Thus the test starts this binary again on itself alone,
+//! and only that child installs the handler. A handler in this process would
+//! interrupt the system calls of each other test.
 //!
 //! On a local APFS or ext4 disk, a directory read waits for the disk without a
 //! wake-up for a signal. The signals then interrupt no call of the walk, and
 //! this test passes also against a walk that treats `EINTR` as a fatal error.
-//! `tests/interrupt.rs` holds the test that fails against such a walk: it puts
+//! `interrupt.rs` holds the test that fails against such a walk: it puts
 //! `EINTR` between the walk and the file system. This test proves the other
 //! half: on the real file system, a storm of signals costs the walk nothing.
-
-#[path = "common/tree.rs"]
-mod tree;
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
+use crate::common::tree::{sorted, Found, Tree};
 use ff::fs::RealFs;
 use ff::pattern::{Case, Matcher};
 use ff::walk::{walk, Options, WalkRoot};
-use tree::{sorted, Found, Tree};
+use gitscratch::testing::{child_ran, run_child_half};
+
+/// The variable that tells the test that it runs in the child.
+const CHILD_MARKER: &str = "FF_SIGUSR1_CHILD";
 
 /// The count of the signals that the handler got.
 static DELIVERED: AtomicU64 = AtomicU64::new(0);
@@ -61,6 +62,19 @@ const WALKS: usize = 20;
 
 #[test]
 fn the_walk_finds_each_planted_file_while_sigusr1_interrupts_it() {
+    if std::env::var_os(CHILD_MARKER).is_none() {
+        let outcome = run_child_half(
+            "sigusr1::the_walk_finds_each_planted_file_while_sigusr1_interrupts_it",
+            |child| {
+                child.env(CHILD_MARKER, "1");
+            },
+        );
+        if let Err(report) = outcome {
+            panic!("{report}");
+        }
+        return;
+    }
+
     install_handler_without_restart();
     let tree = Tree::new("sigusr1");
     for directory in 0..300 {
@@ -123,4 +137,5 @@ fn the_walk_finds_each_planted_file_while_sigusr1_interrupts_it() {
         "no signal arrived, thus the test proves nothing"
     );
     assert!(failures.is_empty(), "{failures:#?}");
+    child_ran();
 }
