@@ -1323,7 +1323,8 @@ installed plugins.
 - **Apply Limits** loads each development plugin again with the new limits. It
   does not keep an old version, because that version has the old limits.
 - If the editor cannot watch a folder, the **Plugins** section shows the reason
-  and the next step.
+  and the next step. If only a directory above the folder has no watch, the
+  changes in the folder still load.
 
 [The author guide](../nle-plugins/PLUGINS.md) tells how to build, test, and
 install a plugin. The design is in

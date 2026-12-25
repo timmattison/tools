@@ -58,8 +58,9 @@ impl FolderWatch {
     /// that a build deleted and made again has a watch. Look at the files after
     /// each start, because a change before it gives no notice.
     ///
-    /// The answer has one text for each folder that has no watch: the fact, and
-    /// then the next step.
+    /// The answer has one text for each folder that has no watch, and one for
+    /// each directory above a folder that has no watch. Each text gives the fact,
+    /// and then the next step.
     pub async fn start(&mut self) -> Vec<String> {
         self.watchers.clear();
         let folders = self.folders.clone();
@@ -76,7 +77,10 @@ impl FolderWatch {
             Ok(started) => {
                 for outcome in started {
                     match outcome {
-                        Ok(watcher) => self.watchers.push(watcher),
+                        Ok((watcher, above)) => {
+                            self.watchers.push(watcher);
+                            problems.extend(above);
+                        }
                         Err(problem) => problems.push(problem),
                     }
                 }
@@ -103,8 +107,12 @@ async fn settle(changes: &mut Receiver<()>) {
 }
 
 /// A watcher that sends a notice to `changes` for each change in `folder`, and
-/// for a new folder or link at that path.
-fn watcher(folder: &Path, changes: &Sender<()>) -> notify::Result<RecommendedWatcher> {
+/// for a new folder or link at that path. The texts are the answer of
+/// [`watch_folder`].
+fn watcher(
+    folder: &Path,
+    changes: &Sender<()>,
+) -> notify::Result<(RecommendedWatcher, Vec<String>)> {
     let events = changes.clone();
     let mut watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
         // After an error, each file can be different.
@@ -112,11 +120,13 @@ fn watcher(folder: &Path, changes: &Sender<()>) -> notify::Result<RecommendedWat
             events.send_replace(());
         }
     })?;
-    watch_folder(&mut watcher, folder, changes)?;
-    Ok(watcher)
+    let problems = watch_folder(&mut watcher, folder, changes)?;
+    Ok((watcher, problems))
 }
 
-/// Watches `folder` and the directories above it with `watcher`.
+/// Watches `folder` and the directories above it with `watcher`. The answer has
+/// one text for each directory above that has no watch. An error tells that the
+/// folder itself has no watch.
 fn watch_folder(
     watcher: &mut impl Watcher,
     folder: &Path,
@@ -126,17 +136,25 @@ fn watch_folder(
     // directories above it tell of a new one. They come first, thus no new
     // folder falls between the two.
     let above = directories_above(folder);
-    let watched = above
-        .iter()
-        .map(|above| (above.as_path(), RecursiveMode::NonRecursive));
-    for (path, mode) in watched.chain([(folder, RecursiveMode::Recursive)]) {
-        if !path.is_dir() {
+    let mut problems = Vec::new();
+    for directory in &above {
+        if !directory.is_dir() {
             continue;
         }
-        match watcher.watch(path, mode) {
+        match watcher.watch(directory, RecursiveMode::NonRecursive) {
             Ok(()) => {}
             // A build deleted a directory during the walk. The notice makes the
             // editor start the watch again.
+            Err(error) if is_absent(&error) => {
+                changes.send_replace(());
+            }
+            // The watch of the folder can still start.
+            Err(error) => problems.push(problem_above(folder, directory, &error)),
+        }
+    }
+    if folder.is_dir() {
+        match watcher.watch(folder, RecursiveMode::Recursive) {
+            Ok(()) => {}
             Err(error) if is_absent(&error) => {
                 changes.send_replace(());
             }
@@ -148,7 +166,7 @@ fn watch_folder(
     if directories_above(folder) != above {
         changes.send_replace(());
     }
-    Ok(Vec::new())
+    Ok(problems)
 }
 
 /// The directories that tell of a new `folder`: the nearest directory above it
@@ -201,18 +219,35 @@ fn is_change(event: &notify::Event) -> bool {
     }
 }
 
-/// The text for the `folder` that the editor cannot watch.
-fn problem(folder: &Path, error: &notify::Error) -> String {
-    let next_step = match error.kind {
+/// The next step for an `error` of a watch.
+fn next_step(error: &notify::Error) -> &'static str {
+    match error.kind {
         ErrorKind::MaxFilesWatch => {
             "Give the user more watches (on Linux, the setting `fs.inotify.max_user_watches`), or \
              use a folder with fewer directories."
         }
         _ => "Correct the cause.",
-    };
+    }
+}
+
+/// The text for the `folder` that the editor cannot watch.
+fn problem(folder: &Path, error: &notify::Error) -> String {
+    let next_step = next_step(error);
     format!(
         "cannot watch the development folder {} ({error}), thus the editor does not load its \
          changes. {next_step} Then start the editor again.",
+        folder.display()
+    )
+}
+
+/// The text for a `directory` above `folder` that the editor cannot watch.
+fn problem_above(folder: &Path, directory: &Path, error: &notify::Error) -> String {
+    let next_step = next_step(error);
+    format!(
+        "cannot watch the directory {} ({error}). Thus, when a build deletes the development \
+         folder {} and makes it again, the editor does not load the new files. {next_step} Then \
+         start the editor again.",
+        directory.display(),
         folder.display()
     )
 }

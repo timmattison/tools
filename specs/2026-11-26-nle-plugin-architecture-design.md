@@ -1130,7 +1130,9 @@ The rules of a reload:
   URL keeps the old versions, because the limits stay.
 - **A reload and a load of all plugins do not run at the same time.**
 - **A folder that the editor cannot watch shows in the Plugins section**, with the
-  cause and the next step. The plugin of the folder still loads one time.
+  cause and the next step. The plugin of the folder still loads one time. If only
+  a directory above `<dir>` has no watch, the editor still loads each change in
+  `<dir>`, and the section names that directory.
 
 The editor does not watch the plugins directory. Only the install flow of the
 editor writes there, and that flow loads the plugin that it installs.
