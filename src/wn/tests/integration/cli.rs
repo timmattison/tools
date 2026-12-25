@@ -45,11 +45,6 @@
 //! isolated (see the parallel-safety note in the project guidelines).
 
 #![cfg(unix)]
-#![allow(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    reason = "every unwrap in this file is an assertion, not an unhandled error: on the temporary directory and the fixture files the test just created, on spawning the freshly built binary (a spawn failure is a broken harness, not behavior under test), and on reading back a file the fake gh wrote. The error paths of the tool itself are never unwrapped — they are asserted through the exit status and the text on standard error"
-)]
 
 use std::io::{Read, Write};
 use std::os::fd::{FromRawFd, OwnedFd};
@@ -185,7 +180,7 @@ const PLAN_ANSWER: &str = concat!(
 ///
 /// The same file the reader of the plan reads in its own tests, so the paste
 /// this test drives the binary with is the paste that reader was written for.
-const BOX_TABLE: &str = include_str!("../fixtures/plan-parallel-work.txt");
+const BOX_TABLE: &str = include_str!("../../fixtures/plan-parallel-work.txt");
 
 /// What GitHub says about every number of [`BOX_TABLE`].
 ///
@@ -415,7 +410,7 @@ const WAITS_CYCLE: &str = "\
 ///
 /// It names two streams. `S0` holds `#96`. `S1` holds `#91`, which waits for
 /// `#96`, and then `#94`, whose work is the pull request `#102`.
-const JSON_PLAN: &str = include_str!("../fixtures/plan-parallel-work.json");
+const JSON_PLAN: &str = include_str!("../../fixtures/plan-parallel-work.json");
 
 /// What GitHub says about every number of [`JSON_PLAN`] when each of them is
 /// open.

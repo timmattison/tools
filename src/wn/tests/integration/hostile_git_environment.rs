@@ -10,11 +10,6 @@
 //! `GIT_SSH_COMMAND` is one that a person sets on purpose, so every call must
 //! still hold it.
 #![cfg(unix)]
-#![allow(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    reason = "every unwrap in this file is an assertion on a fixture file or on the spawn of the freshly built binary"
-)]
 
 use std::fs;
 
