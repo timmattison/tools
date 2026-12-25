@@ -721,10 +721,8 @@ mod tests {
 
     /// The timeout of a test that reads a service that answers at once.
     ///
-    /// The service runs on the loopback of this machine, so it answers in a
-    /// millisecond or two. Five seconds is large enough that a machine under
-    /// load does not fail the test for a reason that this code does not own.
-    const TEST_TIMEOUT: Duration = Duration::from_secs(5);
+    /// The answer ends the wait, so this time only catches a hang.
+    const TEST_TIMEOUT: Duration = testwait::EVENT_BOUND;
 
     /// The timeout of the test that reads a service that answers too late.
     const SHORT_TIMEOUT: Duration = Duration::from_millis(50);
