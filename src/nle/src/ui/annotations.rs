@@ -32,7 +32,9 @@ const START_LABEL: &str = "Start";
 const TIME_PLACEHOLDER: &str = "1:23.5";
 /// The label of the duration field.
 const DURATION_LABEL: &str = "Duration";
-/// The label of the text field.
+/// The label of the menu of the kinds.
+const KIND_LABEL: &str = "Kind";
+/// The label of the text field, and the name of a text in the menu of the kinds.
 const TEXT_LABEL: &str = "Text";
 /// The label of the position menu.
 const POSITION_LABEL: &str = "Position";
@@ -49,6 +51,16 @@ const VALUE_OVERLAY: &str = "overlay";
 const ROW_LABEL: &str = "Row";
 /// The label of the column field.
 const COLUMN_LABEL: &str = "Column";
+/// The labels of the fields of a region. The last row and the last column are
+/// in the region.
+const FIRST_ROW_LABEL: &str = "First row";
+const LAST_ROW_LABEL: &str = "Last row";
+const FIRST_COLUMN_LABEL: &str = "First column";
+const LAST_COLUMN_LABEL: &str = "Last column";
+/// The label of the direction menu of an arrow.
+const DIRECTION_LABEL: &str = "Direction";
+/// The label of the color field of a box and of an arrow.
+const COLOR_LABEL: &str = "Color";
 /// The label of the background color field.
 const BACKGROUND_LABEL: &str = "Background";
 /// The label of the text color field.
@@ -100,7 +112,32 @@ const DEFAULT_DURATION: &str = "3";
 /// The reason for a duration of 0.
 const DURATION_ZERO: &str = "the duration is not above 0";
 
-/// Where the form puts the annotation.
+/// What the annotation of the form shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum KindChoice {
+    Text,
+    Rows,
+    Box,
+    Arrow,
+}
+
+/// Each kind of the menu, with its value and its text.
+const KINDS: [(KindChoice, &str, &str); 4] = [
+    (KindChoice::Text, "text", TEXT_LABEL),
+    (KindChoice::Rows, "rows", ROWS_LABEL),
+    (KindChoice::Box, "box", BOX_LABEL),
+    (KindChoice::Arrow, "arrow", ARROW_LABEL),
+];
+
+/// Each direction of the menu, with its text. `direction_text` gives its value.
+const DIRECTIONS: [(ArrowDirection, &str); 4] = [
+    (ArrowDirection::Up, "Up"),
+    (ArrowDirection::Down, "Down"),
+    (ArrowDirection::Left, "Left"),
+    (ArrowDirection::Right, "Right"),
+];
+
+/// Where the form puts the text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PositionChoice {
     Above,
@@ -120,10 +157,20 @@ enum TransitionChoice {
 struct Form {
     start: String,
     duration: String,
+    kind: KindChoice,
     text: String,
     position: PositionChoice,
+    /// The row and the column of the cell of an overlay text or of an arrow.
     row: String,
     column: String,
+    /// The region of a row range or of a box.
+    first_row: String,
+    last_row: String,
+    first_column: String,
+    last_column: String,
+    direction: ArrowDirection,
+    /// The color of a box or of an arrow.
+    color: String,
     background: String,
     foreground: String,
     font_scale: String,
@@ -138,15 +185,24 @@ struct Form {
 
 impl Default for Form {
     /// The form of a new annotation: the look of the callout box, a duration
-    /// of 3 s, and no start and no text.
+    /// of 3 s, and no start and no text. The fields that the callout box does
+    /// not show have the look of the arrow pointer and a small region, thus each
+    /// kind starts with good fields.
     fn default() -> Self {
         let mut form = Self {
             start: String::new(),
             duration: DEFAULT_DURATION.to_owned(),
+            kind: KindChoice::Text,
             text: String::new(),
             position: PositionChoice::Overlay,
             row: String::new(),
             column: String::new(),
+            first_row: "1".to_owned(),
+            last_row: "3".to_owned(),
+            first_column: "2".to_owned(),
+            last_column: "20".to_owned(),
+            direction: ArrowDirection::Left,
+            color: String::new(),
             background: String::new(),
             foreground: String::new(),
             font_scale: String::new(),
@@ -155,6 +211,7 @@ impl Default for Form {
             fade: String::new(),
             target: None,
         };
+        form.apply_preset(AnnotationPreset::ArrowPointer);
         form.apply_preset(AnnotationPreset::CalloutBox);
         form
     }
@@ -176,34 +233,78 @@ fn cell(field: &str, text: &str) -> Result<u16, String> {
 }
 
 impl Form {
-    /// Puts the position, the style, and the transition of `content` in the
-    /// form. The start, the duration, the text, and the target stay. A band
-    /// has no row and no column, and an instant annotation has no fade, so
-    /// those fields keep their text.
+    /// Puts the kind of `content`, its look or its highlight, and its transition
+    /// in the form. The start, the duration, the text, and the target stay. A
+    /// field that `content` does not have, for example the row of a band or the
+    /// fade of an instant annotation, keeps its text.
     fn fill_look(&mut self, content: &AnnotationContent) {
-        if let AnnotationShape::Text(AnnotationText {
-            position, style, ..
-        }) = &content.shape
-        {
-            match *position {
-                AnnotationPosition::Above => self.position = PositionChoice::Above,
-                AnnotationPosition::Below => self.position = PositionChoice::Below,
-                AnnotationPosition::Overlay { row, column } => {
-                    self.position = PositionChoice::Overlay;
-                    self.row = format!("{row}");
-                    self.column = format!("{column}");
-                }
-            }
-            self.background = style.background.to_css();
-            self.foreground = style.foreground.to_css();
-            self.font_scale = format!("{}", style.font_scale);
-            self.corner_radius = format!("{}", style.corner_radius);
+        match &content.shape {
+            AnnotationShape::Text(text) => self.fill_text_look(text),
+            AnnotationShape::Highlight { highlight } => self.fill_highlight(*highlight),
         }
         match content.transition {
             AnnotationTransition::Instant => self.transition = TransitionChoice::Instant,
             AnnotationTransition::Fade { seconds } => {
                 self.transition = TransitionChoice::Fade;
                 self.fade = format!("{seconds}");
+            }
+        }
+    }
+
+    /// Puts the position and the style of `text` in the form, but not its words.
+    fn fill_text_look(&mut self, text: &AnnotationText) {
+        self.kind = KindChoice::Text;
+        match text.position {
+            AnnotationPosition::Above => self.position = PositionChoice::Above,
+            AnnotationPosition::Below => self.position = PositionChoice::Below,
+            AnnotationPosition::Overlay { row, column } => {
+                self.position = PositionChoice::Overlay;
+                self.row = format!("{row}");
+                self.column = format!("{column}");
+            }
+        }
+        self.background = text.style.background.to_css();
+        self.foreground = text.style.foreground.to_css();
+        self.font_scale = format!("{}", text.style.font_scale);
+        self.corner_radius = format!("{}", text.style.corner_radius);
+    }
+
+    /// Puts `highlight` in the form.
+    fn fill_highlight(&mut self, highlight: Highlight) {
+        match highlight {
+            Highlight::Rows {
+                first_row,
+                last_row,
+            } => {
+                self.kind = KindChoice::Rows;
+                self.first_row = format!("{first_row}");
+                self.last_row = format!("{last_row}");
+            }
+            Highlight::Box {
+                first_row,
+                last_row,
+                first_column,
+                last_column,
+                color,
+            } => {
+                self.kind = KindChoice::Box;
+                self.first_row = format!("{first_row}");
+                self.last_row = format!("{last_row}");
+                self.first_column = format!("{first_column}");
+                self.last_column = format!("{last_column}");
+                self.color = color.to_css();
+            }
+            Highlight::Arrow {
+                row,
+                column,
+                direction,
+                color,
+            } => {
+                self.kind = KindChoice::Arrow;
+                self.row = format!("{row}");
+                self.column = format!("{column}");
+                self.direction = direction;
+                self.color = color.to_css();
             }
         }
     }
@@ -233,9 +334,8 @@ impl Form {
         form
     }
 
-    /// Reads the start, the duration, and the content from the fields. The
-    /// text loses the white space at its ends. The row and the column count
-    /// only for an overlay, and the fade time only for a fade.
+    /// Reads the start, the duration, and the content from the fields. Only the
+    /// fields of the kind count, and the fade time counts only for a fade.
     ///
     /// # Errors
     /// Returns the message of the first field that is not good, or the message
@@ -246,6 +346,49 @@ impl Form {
         if duration.get() <= 0.0 {
             return Err(DURATION_ZERO.to_owned());
         }
+        let shape = match self.kind {
+            KindChoice::Text => AnnotationShape::Text(self.read_text()?),
+            KindChoice::Rows => AnnotationShape::Highlight {
+                highlight: Highlight::Rows {
+                    first_row: cell("first row", &self.first_row)?,
+                    last_row: cell("last row", &self.last_row)?,
+                },
+            },
+            KindChoice::Box => AnnotationShape::Highlight {
+                highlight: Highlight::Box {
+                    first_row: cell("first row", &self.first_row)?,
+                    last_row: cell("last row", &self.last_row)?,
+                    first_column: cell("first column", &self.first_column)?,
+                    last_column: cell("last column", &self.last_column)?,
+                    color: HexColor::parse(&self.color)?,
+                },
+            },
+            KindChoice::Arrow => AnnotationShape::Highlight {
+                highlight: Highlight::Arrow {
+                    row: cell("row", &self.row)?,
+                    column: cell("column", &self.column)?,
+                    direction: self.direction,
+                    color: HexColor::parse(&self.color)?,
+                },
+            },
+        };
+        let transition = match self.transition {
+            TransitionChoice::Instant => AnnotationTransition::Instant,
+            TransitionChoice::Fade => AnnotationTransition::Fade {
+                seconds: number("fade time", &self.fade)?,
+            },
+        };
+        let content = AnnotationContent { shape, transition };
+        content.check()?;
+        Ok((start, duration, content))
+    }
+
+    /// Reads the text and its look from the fields. The text loses the white
+    /// space at its ends. The row and the column count only for an overlay.
+    ///
+    /// # Errors
+    /// Returns the message of the first field that is not good.
+    fn read_text(&self) -> Result<AnnotationText, String> {
         let position = match self.position {
             PositionChoice::Above => AnnotationPosition::Above,
             PositionChoice::Below => AnnotationPosition::Below,
@@ -254,29 +397,16 @@ impl Form {
                 column: cell("column", &self.column)?,
             },
         };
-        let background = HexColor::parse(&self.background)?;
-        let foreground = HexColor::parse(&self.foreground)?;
-        let font_scale = number("font scale", &self.font_scale)?;
-        let corner_radius = number("corner radius", &self.corner_radius)?;
-        let transition = match self.transition {
-            TransitionChoice::Instant => AnnotationTransition::Instant,
-            TransitionChoice::Fade => AnnotationTransition::Fade {
-                seconds: number("fade time", &self.fade)?,
-            },
-        };
-        let shape = AnnotationShape::Text(AnnotationText {
+        Ok(AnnotationText {
             text: self.text.trim().to_owned(),
             position,
             style: AnnotationStyle {
-                background,
-                foreground,
-                font_scale,
-                corner_radius,
+                background: HexColor::parse(&self.background)?,
+                foreground: HexColor::parse(&self.foreground)?,
+                font_scale: number("font scale", &self.font_scale)?,
+                corner_radius: number("corner radius", &self.corner_radius)?,
             },
-        });
-        let content = AnnotationContent { shape, transition };
-        content.check()?;
-        Ok((start, duration, content))
+        })
     }
 
     /// The form as it is for a project with these `annotations`.
