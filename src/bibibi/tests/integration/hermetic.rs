@@ -5,13 +5,11 @@
 //! worktree. `bibibi` sheds them, and it keeps the variables that a person
 //! states on purpose, such as `GIT_SSH_COMMAND`.
 
-mod support;
-
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use crate::support::{add_test_commit_with, bibibi_command, linear_history};
 use gitscratch::testing::TestRepo;
-use support::{add_test_commit_with, bibibi_command, linear_history};
 use tempfile::TempDir;
 
 const VALUES: [&str; 10] = [

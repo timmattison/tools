@@ -1,9 +1,7 @@
 //! Item 1 of the plan: a linear history, with the defaults.
 
-mod support;
-
+use crate::support::{add_test_commit, bibibi, linear_history, search_lines, snapshot};
 use gitscratch::testing::TestRepo;
-use support::{add_test_commit, bibibi, linear_history, search_lines, snapshot};
 
 #[test]
 fn finds_the_first_bad_commit_and_leaves_the_checkout_alone() {

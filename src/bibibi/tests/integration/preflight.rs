@@ -5,13 +5,11 @@
 //! pre-flight line for the commit that failed, and leaves the checkout of the
 //! user as it was.
 
-mod support;
-
-use gitscratch::testing::TestRepo;
-use support::{
+use crate::support::{
     add_test_commit, add_test_commit_with, bibibi, linear_history, preflight_lines, snapshot,
     DEFAULT_SCRIPT,
 };
+use gitscratch::testing::TestRepo;
 
 const VALUES: [&str; 10] = [
     "good", "good", "good", "good", "good", "bad", "bad", "bad", "bad", "bad",

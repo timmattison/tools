@@ -1,9 +1,7 @@
 //! Item 4 of the plan: test exit codes.
 
-mod support;
-
+use crate::support::{add_test_commit_with, bibibi, linear_history, search_lines};
 use gitscratch::testing::TestRepo;
-use support::{add_test_commit_with, bibibi, linear_history, search_lines};
 
 const VALUES: [&str; 10] = [
     "good", "good", "good", "good", "good", "bad", "bad", "bad", "bad", "bad",

@@ -1,12 +1,4 @@
 //! Fixtures and command builders that the test files of `bibibi` share.
-//!
-//! Each test binary compiles this module on its own, so a helper that one file
-//! does not use is dead code in that binary.
-
-#![allow(
-    dead_code,
-    reason = "each test binary compiles this module alone and uses a part of it"
-)]
 
 use std::path::Path;
 use std::process::{Command, Output};

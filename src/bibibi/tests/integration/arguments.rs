@@ -1,9 +1,7 @@
 //! Item 2 of the plan: explicit arguments.
 
-mod support;
-
+use crate::support::{add_test_commit, bibibi, linear_history, search_lines, snapshot};
 use gitscratch::testing::TestRepo;
-use support::{add_test_commit, bibibi, linear_history, search_lines, snapshot};
 
 /// The first 7 characters of a full object id.
 fn short(id: &str) -> String {

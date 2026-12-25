@@ -3,10 +3,8 @@
 //! Each refusal exits 2, names the commit with its short id, and leaves the
 //! checkout of the user as it was. No scratch worktree exists at that point.
 
-mod support;
-
+use crate::support::{add_test_commit, bibibi, linear_history, snapshot};
 use gitscratch::testing::TestRepo;
-use support::{add_test_commit, bibibi, linear_history, snapshot};
 
 const VALUES: [&str; 3] = ["good", "good", "bad"];
 

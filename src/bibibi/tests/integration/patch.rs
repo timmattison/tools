@@ -6,10 +6,8 @@
 //! unchanged, and line 3 is the line that the test commit replaces. One
 //! unchanged line separates the two changes, so `--3way` can merge them.
 
-mod support;
-
+use crate::support::{bibibi, search_lines};
 use gitscratch::testing::TestRepo;
-use support::{bibibi, search_lines};
 
 const VALUES: [&str; 10] = [
     "good", "good", "good", "good", "good", "bad", "bad", "bad", "bad", "bad",

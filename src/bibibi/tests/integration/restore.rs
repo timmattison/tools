@@ -1,9 +1,7 @@
 //! Item 7 of the plan: the restore.
 
-mod support;
-
+use crate::support::{add_test_commit, bibibi};
 use gitscratch::testing::TestRepo;
-use support::{add_test_commit, bibibi};
 
 #[test]
 fn a_build_that_changes_a_tracked_file_does_not_stop_the_next_checkout() {

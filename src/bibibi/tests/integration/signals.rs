@@ -16,8 +16,6 @@
 //! not state the disposition then measures the test run and not `bibibi`.
 #![cfg(unix)]
 
-mod support;
-
 use std::ffi::c_int;
 use std::fs::{self, File};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
@@ -26,9 +24,9 @@ use std::process::{Child, ExitStatus, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use crate::support::{add_test_commit_with, bibibi_command, linear_history, snapshot, Snapshot};
 use gitscratch::testing::TestRepo;
 use stopsignals::testing::start_with_dispositions;
-use support::{add_test_commit_with, bibibi_command, linear_history, snapshot, Snapshot};
 use tempfile::TempDir;
 
 /// The ceiling on every wait for `bibibi`, so a wedged run fails the test.

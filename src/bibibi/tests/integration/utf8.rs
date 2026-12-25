@@ -4,10 +4,8 @@
 //! terminal. Only the subject gets shorter, and it is cut between characters,
 //! measured in display columns. The result on standard output is never cut.
 
-mod support;
-
+use crate::support::{bibibi_command, preflight_lines, search_lines, DEFAULT_SCRIPT};
 use gitscratch::testing::TestRepo;
-use support::{bibibi_command, preflight_lines, search_lines, DEFAULT_SCRIPT};
 use unicode_width::UnicodeWidthStr;
 
 /// The width that this test states.

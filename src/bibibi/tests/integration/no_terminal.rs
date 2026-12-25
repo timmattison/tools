@@ -6,17 +6,15 @@
 //! controlling terminal of `bibibi` can show this, thus the test uses one.
 #![cfg(unix)]
 
-mod support;
-
 use std::fs::{self, File};
 use std::path::PathBuf;
 use std::process::{Child, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use crate::support::{add_test_commit_with, bibibi_command, linear_history, snapshot};
 use gitscratch::testing::pty::Pty;
 use gitscratch::testing::TestRepo;
-use support::{add_test_commit_with, bibibi_command, linear_history, snapshot};
 use tempfile::TempDir;
 
 /// The ceiling on the wait for `bibibi`, so a stopped child fails the test.

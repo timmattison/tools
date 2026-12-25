@@ -1,9 +1,7 @@
 //! Item 3 of the plan: build skips.
 
-mod support;
-
+use crate::support::{add_test_commit, bibibi, linear_history, search_lines};
 use gitscratch::testing::TestRepo;
-use support::{add_test_commit, bibibi, linear_history, search_lines};
 
 /// A build that prints a line, then fails where `n.txt` holds one of `broken`.
 fn build_failing_at(broken: &[usize]) -> String {
