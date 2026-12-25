@@ -26,7 +26,8 @@ The output blocks and the commands of a record stay as they were on the day of
 the run. Until issue #967, each file of the tests was a test binary of its own in
 `tests/`, thus an old record says `tests/pty.rs` and `--test diffs`. That file is
 now `tests/integration/pty.rs`, and the command for one module is
-`cargo test -p gitscratch --test integration diffs::`.
+`cargo test -p gitscratch --test integration diffs::`. Issue #971 moved the tests of
+`grind` in the same way.
 
 ## The map
 
@@ -75,7 +76,7 @@ now `tests/integration/pty.rs`, and the command for one module is
 | `uncommitted_files_refuses_a_repository_with_no_working_tree` (`tests/integration/repo.rs`) | The failure `Repo::uncommitted_files` answers with where git has no working tree to read | `src/repo.rs`, `Repo::uncommitted_files` — take the status with `unwrap_or_default()` in place of `?` | narrow |
 | `every_identity_variable_is_settled_on_the_command_the_runner_builds` | The two `env_remove` calls that take `GIT_AUTHOR_DATE` and `GIT_COMMITTER_DATE` off every command, which is the half of the restated identity a commit cannot show | `src/git.rs`, `Git::command` — drop both calls | remove |
 | `refuses_an_empty_hooks_path_rather_than_resolving_a_hook_outside_the_repository` | The refusal of an empty `hooks_path`, which git resolves at the root of the file system rather than at nothing | `src/git.rs`, `Git::new` — drop the `assert!` | remove |
-| `sheds_every_inherited_git_variable_and_nothing_else` (`src/childenv/tests/inherited-environment.rs`) | The `GIT_` prefix, which is the whole of what the scrub covers beyond a list of names | `src/childenv/src/lib.rs`, `rule_sheds` — narrow the prefix test back to a fifteen-name list | narrow |
+| `sheds_every_inherited_git_variable_and_nothing_else` (`src/childenv/tests/integration/inherited_environment.rs`) | The `GIT_` prefix, which is the whole of what the scrub covers beyond a list of names | `src/childenv/src/lib.rs`, `rule_sheds` — narrow the prefix test back to a fifteen-name list | narrow |
 | `each_halt_diff_holds_the_markers_of_its_own_region` (`tests/integration/diffs.rs`) | The capture above `git add -A` in the rebase loop, which reads a stop before the replay stages its markers | `src/scratch.rs`, `Scratch::replay_rebase_within` — move the capture block below `git.run("add", &["-A"])` | move |
 | Nothing — see the record below | `--diff-filter=U` in `DIFF_AT_HALT`, which keeps a halt diff to the files the counter reads | `src/diffs.rs`, `DIFF_AT_HALT` — drop the entry | remove |
 | `a_replay_that_does_not_halt_captures_no_halt_diff` (`tests/integration/diffs.rs`) | The merge capture below the early return for a merge git completed, which keeps a clean merge free of halt diffs | `src/scratch.rs`, `Scratch::replay_merge_capturing` — move the capture block above `if outcome.success` | move |
@@ -2384,7 +2385,7 @@ code moves. Every place below is load-bearing for the whole table:
   other way.
 - **The `GIT_` prefix in `rule_sheds`** — the rule the whole
   scrub is, and the only part of it a list cannot imitate.
-  `src/childenv/tests/inherited-environment.rs` is the suite that pins it, and its probes are
+  `src/childenv/tests/integration/inherited_environment.rs` is the suite that pins it, and its probes are
   a sample of the family rather than its definition; `tests/integration/isolation.rs` leaks
   only names a list removes too, so it says nothing about the width of the rule.
 - **`Git::new`'s refusal of an empty hooks path** — an empty `core.hooksPath`
