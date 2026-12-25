@@ -70,20 +70,10 @@ pub struct AllowedPackage {
     pub reason: &'static str,
 }
 
-impl AllowedPackage {
-    /// An entry that issue #971 removes.
-    const fn issue_971(package: &'static str) -> Self {
-        Self {
-            package,
-            reason: "issue #971 moves its tests into one target",
-        }
-    }
-}
-
 /// The packages of this workspace that can have more than one test target.
-pub const ALLOWED_SPLIT_TESTS: &[AllowedPackage] = &[
-    AllowedPackage::issue_971("bm"),
-];
+///
+/// Issue #971 removed the last entry. Never add an entry for a new package.
+pub const ALLOWED_SPLIT_TESTS: &[AllowedPackage] = &[];
 
 /// Everything that can stop the audit from reaching a verdict.
 ///
