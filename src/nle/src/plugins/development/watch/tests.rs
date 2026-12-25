@@ -105,6 +105,57 @@ async fn the_watch_tells_of_a_link_with_a_new_target() {
     assert_change(&mut watch, "a file of the new target").await;
 }
 
+/// A clean build deletes the target of a link, and makes it again later.
+#[cfg(unix)]
+#[tokio::test]
+async fn the_watch_tells_of_a_target_of_a_link_that_a_build_makes_again() {
+    use std::os::unix::fs::symlink;
+
+    // The link is `plugin` itself, or the folder above it. The second value is
+    // the path from the link to `plugin`.
+    for (link, below, relative) in [("plugin", "", true), ("dist", "plugin", false)] {
+        let root = tempfile::tempdir().expect("a temporary folder");
+        let builds = tempfile::tempdir().expect("a temporary folder");
+        let target = builds.path().join("out/dist");
+        let folder = target.join(below);
+        fs::create_dir_all(&folder).expect("the target");
+        let text = if relative {
+            // The two temporary folders are in the same directory.
+            let name = builds.path().file_name().expect("a name");
+            Path::new("..").join(name).join("out/dist")
+        } else {
+            target.clone()
+        };
+        symlink(text, root.path().join(link)).expect("a link");
+        let mut watch = FolderWatch::new(vec![root.path().join(link).join(below)]);
+        start(&mut watch).await;
+
+        fs::remove_dir_all(&target).expect("no target");
+        assert_change(&mut watch, &format!("the end of the target of {link}")).await;
+        start(&mut watch).await;
+        fs::create_dir_all(&folder).expect("the target again");
+        assert_change(&mut watch, &format!("the new target of {link}")).await;
+        start(&mut watch).await;
+        write(&folder.join("plugin.wasm"));
+        assert_change(&mut watch, &format!("a file of the new target of {link}")).await;
+    }
+}
+
+/// The walk along the links has an end.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_link_to_itself_does_not_stop_the_start_of_the_watch() {
+    use std::os::unix::fs::symlink;
+
+    let root = tempfile::tempdir().expect("a temporary folder");
+    let plugin = root.path().join("plugin");
+    symlink("plugin", &plugin).expect("a link");
+    let mut watch = watch(&root).await;
+    fs::remove_file(&plugin).expect("no link");
+    fs::create_dir(&plugin).expect("the folder");
+    assert_change(&mut watch, "the folder in place of the link").await;
+}
+
 /// A folder inside another development folder keeps the watch of both.
 #[tokio::test]
 async fn the_watch_of_one_folder_does_not_end_the_watch_of_another_one() {
