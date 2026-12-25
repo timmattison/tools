@@ -24,12 +24,14 @@ stopsignals.workspace = true
 signal-hook.workspace = true
 
 [dev-dependencies]
-# The shared git fixtures. `tests/hostile-git-environment.rs` takes its decoy
-# repository from them.
+# The shared git fixtures. `tests/integration/hostile_git_environment.rs` takes
+# its decoy repository from them, and two tests run in a child process through
+# `run_child_half`.
 gitscratch = { workspace = true, features = ["testing"] }
 libc.workspace = true
 regex.workspace = true
-# Starts each `swt` of `tests/interrupt.rs` with a known state of each signal.
+# Starts each `swt` of `tests/integration/interrupt.rs` with a known state of
+# each signal.
 stopsignals = { workspace = true, features = ["testing"] }
 tempfile.workspace = true
 testcolor.workspace = true

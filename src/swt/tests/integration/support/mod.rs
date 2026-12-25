@@ -40,14 +40,6 @@
 //!   concurrently in this repo — the pre-commit hook's `cargo test` racing a
 //!   manual one — so every worktree path and branch name is keyed on
 //!   [`std::process::id`] plus a nanosecond timestamp via [`unique`].
-//!
-//! Each integration test file is compiled as its own crate that pulls this
-//! module in via `mod support;`, so not every binary uses every helper — hence
-//! the crate-level dead-code allowance below.
-#![allow(
-    dead_code,
-    reason = "shared across integration-test crates; not every test binary uses every helper"
-)]
 
 use std::fs;
 use std::path::{Path, PathBuf};

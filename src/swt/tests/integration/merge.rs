@@ -23,13 +23,11 @@
 //! overrides, which is precisely how the escape hatch is documented.
 #![cfg(unix)]
 
-mod support;
-
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Output;
 
-use support::{
+use crate::support::{
     entry_names, exiting_check, git, recorded_calls, recording_function, run_swt, shell_command,
     unique, write_swt_check, LinkedWorktree, TestRepo, OPTION_LOOKING_NAMES, SWT_CHECK,
     TRACKED_FILE,

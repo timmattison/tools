@@ -10,13 +10,11 @@
 //! overrides, which is precisely how the escape hatch is documented.
 #![cfg(unix)]
 
-mod support;
-
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use support::{
+use crate::support::{
     exiting_check, git, git_allowing_failure, run_swt, shell_command, unique, write_swt_check,
     TestRepo, SWT_CHECK,
 };
@@ -76,7 +74,7 @@ const SWT_LIST_SUBSTITUTION: &str = "$(swt list)";
 
 /// The source of the module `list`. Its module doc states the check of
 /// `README.md` a second time.
-const LIST_MODULE_SOURCE: &str = include_str!("../src/list.rs");
+const LIST_MODULE_SOURCE: &str = include_str!("../../src/list.rs");
 
 /// The status of the documented check when the branch has children.
 const CHECK_STATUS_CHILDREN: i32 = 0;
@@ -156,9 +154,9 @@ fn create_child(parent: &Path, label: &str) -> Child {
         Some(0),
         "fixture precondition: swt create in {} must succeed: {}",
         parent.display(),
-        support::stderr(&output)
+        crate::support::stderr(&output)
     );
-    let stdout = support::stdout(&output);
+    let stdout = crate::support::stdout(&output);
     let printed = stdout
         .strip_suffix('\n')
         .filter(|line| !line.contains('\n'))
@@ -293,7 +291,7 @@ fn a_parent_lists_exactly_its_children_as_a_path_a_tab_and_a_branch() {
     );
 
     let output = run_swt(&parent.path, &["list"]);
-    let stderr = support::stderr(&output);
+    let stderr = crate::support::stderr(&output);
 
     assert_eq!(
         output.status.code(),
@@ -301,7 +299,7 @@ fn a_parent_lists_exactly_its_children_as_a_path_a_tab_and_a_branch() {
         "swt list in a parent with children must succeed: {stderr}"
     );
     assert_eq!(
-        support::stdout(&output),
+        crate::support::stdout(&output),
         listing(&[&first, &second]),
         "stdout must hold exactly the children of {PARENT_BRANCH}, one line each, \
          in the order of their paths: {stderr}"
@@ -319,7 +317,7 @@ fn a_child_of_a_longer_branch_is_not_a_child_of_its_prefix() {
     let flat_child = create_child(&flat_parent.path, "flat");
 
     let output = run_swt(&flat_parent.path, &["list"]);
-    let stderr = support::stderr(&output);
+    let stderr = crate::support::stderr(&output);
 
     assert_eq!(
         output.status.code(),
@@ -327,7 +325,7 @@ fn a_child_of_a_longer_branch_is_not_a_child_of_its_prefix() {
         "swt list in {FLAT_PARENT_BRANCH} must succeed: {stderr}"
     );
     assert_eq!(
-        support::stdout(&output),
+        crate::support::stdout(&output),
         listing(&[&flat_child]),
         "{FLAT_PARENT_BRANCH} must show only its own child, and not the child of \
          {NESTED_PARENT_BRANCH}: {stderr}"
@@ -352,7 +350,7 @@ fn a_parent_with_no_children_prints_nothing_and_a_note_that_names_it() {
     );
 
     let output = run_swt(&parent.path, &["list"]);
-    let stderr = support::stderr(&output);
+    let stderr = crate::support::stderr(&output);
 
     assert_eq!(
         output.status.code(),
@@ -360,7 +358,7 @@ fn a_parent_with_no_children_prints_nothing_and_a_note_that_names_it() {
         "no children is an answer, not a failure: {stderr}"
     );
     assert_eq!(
-        support::stdout(&output),
+        crate::support::stdout(&output),
         "",
         "a branch with no children prints nothing on stdout"
     );
@@ -406,7 +404,7 @@ fn a_child_whose_directory_is_gone_is_listed_as_prunable() {
     );
 
     let output = run_swt(&parent.path, &["list"]);
-    let stderr = support::stderr(&output);
+    let stderr = crate::support::stderr(&output);
 
     assert_eq!(
         output.status.code(),
@@ -420,7 +418,7 @@ fn a_child_whose_directory_is_gone_is_listed_as_prunable() {
     expected.sort();
     let expected: String = expected.into_iter().map(|(_, text)| text).collect();
     assert_eq!(
-        support::stdout(&output),
+        crate::support::stdout(&output),
         expected,
         "the child whose directory is gone must carry the field {PRUNABLE_FIELD:?}, and only \
          that child: {stderr}"
@@ -449,7 +447,7 @@ fn list_on_a_detached_head_fails_and_says_why() {
     );
 
     let output = run_swt(&parent.path, &["list"]);
-    let stderr = support::stderr(&output);
+    let stderr = crate::support::stderr(&output);
 
     assert_eq!(
         output.status.code(),
@@ -463,7 +461,7 @@ fn list_on_a_detached_head_fails_and_says_why() {
         );
     }
     assert_eq!(
-        support::stdout(&output),
+        crate::support::stdout(&output),
         "",
         "a refused list prints no line for a caller to read"
     );
@@ -473,8 +471,8 @@ fn list_on_a_detached_head_fails_and_says_why() {
 // repository there is no branch, and the user must see the explanation of git.
 #[test]
 fn list_outside_a_repository_fails_with_gits_own_complaint() {
-    let output = support::run_swt_outside_a_repository(&["list"]);
-    let stderr = support::stderr(&output);
+    let output = crate::support::run_swt_outside_a_repository(&["list"]);
+    let stderr = crate::support::stderr(&output);
 
     assert_eq!(
         output.status.code(),
@@ -482,7 +480,7 @@ fn list_outside_a_repository_fails_with_gits_own_complaint() {
         "a list with no repository to read must fail: {stderr}"
     );
     assert_eq!(
-        support::stdout(&output),
+        crate::support::stdout(&output),
         "",
         "a failed list prints no line for a caller to read"
     );
@@ -524,19 +522,19 @@ fn the_documented_plain_git_command_finds_the_branches_that_swt_list_shows() {
     assert!(
         plain.status.success(),
         "the plain-git command must succeed: {}",
-        support::stderr(&plain)
+        crate::support::stderr(&plain)
     );
     assert_eq!(
         listed.status.code(),
         Some(0),
         "swt list in {FLAT_PARENT_BRANCH} must succeed: {}",
-        support::stderr(&listed)
+        crate::support::stderr(&listed)
     );
-    let found: BTreeSet<String> = support::stdout(&plain)
+    let found: BTreeSet<String> = crate::support::stdout(&plain)
         .lines()
         .map(str::to_string)
         .collect();
-    let shown: BTreeSet<String> = support::stdout(&listed)
+    let shown: BTreeSet<String> = crate::support::stdout(&listed)
         .lines()
         .map(|line| {
             line.split(FIELD_SEPARATOR)
@@ -659,7 +657,7 @@ fn the_documented_check_tells_children_no_children_and_a_failure_apart() {
                 .env("PATH", path)
                 .output()
                 .expect("failed to run the documented check through the shell");
-            (state, output.status.code(), support::stderr(&output))
+            (state, output.status.code(), crate::support::stderr(&output))
         })
         .collect();
     let observed: Vec<(&str, Answer)> = runs

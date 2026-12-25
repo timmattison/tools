@@ -6,23 +6,54 @@
 //! honest: a lock file this process did not create is never removed, and a guard
 //! still on the stack afterwards must not remove a successor's lock either.
 //!
-//! **This lives in its own test binary on purpose.** The registry is
+//! **This runs in a process of its own on purpose.** The registry is
 //! process-global, so a `release_all_held_locks` call would yank the lock out
-//! from under any test holding one concurrently in the same binary — cargo runs
-//! a binary's tests in threads. One process, one test, no bystanders.
-
-mod support;
+//! from under any test holding one concurrently in the same process — cargo runs
+//! a binary's tests in threads, and the tests of `parent_lock` hold such locks.
+//! So the test starts this binary again on itself alone. One process, one test,
+//! no bystanders.
 
 use std::fs::File;
 
-use support::TestRepo;
+use crate::support::TestRepo;
+use gitscratch::testing::{child_ran, run_child_half};
 use swt::lock::{release_all_held_locks, with_parent_lock};
 
 /// Basename of the lock file inside the repository's shared git directory.
 const LOCK_FILE: &str = "swt.lock";
 
+/// Marks the child half of
+/// [`it_drops_the_locks_this_process_holds_and_never_touches_any_other_file`].
+const CHILD_MARKER: &str = "SWT_RELEASE_ALL_CHILD";
+
+/// The path of the one test here, which the child half runs alone. The compiler
+/// does not check this string against the test it names, so `run_child_half`
+/// requires the child to say that it ran.
+const RELEASE_TEST: &str = "parent_lock_release_all::\
+    it_drops_the_locks_this_process_holds_and_never_touches_any_other_file";
+
 #[test]
 fn it_drops_the_locks_this_process_holds_and_never_touches_any_other_file() {
+    if std::env::var_os(CHILD_MARKER).is_some() {
+        assert_only_the_locks_of_this_process_are_dropped();
+        child_ran();
+        return;
+    }
+
+    let outcome = run_child_half(RELEASE_TEST, |child| {
+        child.env(CHILD_MARKER, "1");
+    });
+    if let Err(report) = outcome {
+        panic!("{report}");
+    }
+}
+
+/// The child half: the only test of its process, so it can drop every lock.
+///
+/// # Panics
+///
+/// Panics when a lock of this process stays, or when any other file goes away.
+fn assert_only_the_locks_of_this_process_are_dropped() {
     let repo = TestRepo::new();
     let held = repo.path().join(".git").join(LOCK_FILE);
 

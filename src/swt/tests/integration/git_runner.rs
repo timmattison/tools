@@ -18,9 +18,7 @@
 //! them: a test that spawned its own git would only prove that the *platform*
 //! still behaves, not that `swt` still asks it to.
 
-mod support;
-
-use support::{git_allowing_failure, TestRepo, SWT_CHECK, TRACKED_FILE};
+use crate::support::{git_allowing_failure, TestRepo, SWT_CHECK, TRACKED_FILE};
 use swt::git::{git, git_must, remove_worktree, run_git, worktree_dirt};
 
 /// An argument every shell would mangle: a space word-splits it, `;` separates a
@@ -236,7 +234,7 @@ fn remove_worktree_deletes_the_branch_even_when_the_removal_fails() {
     let repo = TestRepo::new();
     let stranger = repo.sibling("not-a-worktree");
     std::fs::create_dir_all(&stranger).expect("stranger directory");
-    let branch = support::unique("swt/orphan");
+    let branch = crate::support::unique("swt/orphan");
     repo.git(&["branch", &branch, "HEAD"]);
 
     let torn = remove_worktree(repo.path(), &stranger, &branch);

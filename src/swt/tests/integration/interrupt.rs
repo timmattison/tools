@@ -20,8 +20,6 @@
 //! Unix only: signals, process groups and `sh` fixtures all are.
 #![cfg(unix)]
 
-mod support;
-
 use std::fs::{self, File};
 use std::os::raw::c_int;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
@@ -30,9 +28,9 @@ use std::process::{Child, ExitStatus, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use crate::support::{exiting_check, git, swt_command, unique, write_swt_check, TestRepo};
 use shellquote::shell_quote;
 use stopsignals::testing::start_with_dispositions;
-use support::{exiting_check, git, swt_command, unique, write_swt_check, TestRepo};
 use tempfile::TempDir;
 
 /// Ceiling on every wait for a child `swt`, so a wedged run fails the test

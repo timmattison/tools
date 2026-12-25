@@ -5,23 +5,21 @@
 //! Every other file here asserts something about `swt`. This one asserts
 //! something about the harness, because the harness is what makes those
 //! assertions mean anything. Three entrances build a child process
-//! ([`support::git_command`], [`support::swt_command`] and
-//! [`support::shell_command`]), and a rule applied at only some of them is
+//! ([`crate::support::git_command`], [`crate::support::swt_command`] and
+//! [`crate::support::shell_command`]), and a rule applied at only some of them is
 //! worse than no rule at all: the suite reads as sandboxed while part of it
 //! inherits the developer's or CI machine's git configuration —
 //! `core.hooksPath`, `pull.rebase`, aliases, credential helpers — and fails on
 //! a machine nobody can reproduce. So the isolation is pinned here rather than
 //! trusted to a comment.
 
-mod support;
-
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::path::Path;
 use std::process::Command;
 
+use crate::support::{git_command, shell_command, swt_command};
 use gitscratch::testing::{child_ran, run_child_half};
-use support::{git_command, shell_command, swt_command};
 
 /// The environment overrides a built command carries: `Some(value)` for a
 /// variable it sets, `None` for one it removes.
@@ -43,13 +41,13 @@ const GIT_PREFIX: &str = "GIT_";
 /// it to know that it runs under the probe environment.
 const CHILD_MARKER: &str = "SWT_SPAWN_ISOLATION_CHILD";
 
-/// The libtest filter for the one test that the child half runs. A test of an
-/// integration-test crate sits at the crate root, so the filter is the bare
-/// function name.
+/// The libtest filter for the one test that the child half runs. The filter is
+/// the path of the test in this test binary: the module of this file, and then
+/// the function name.
 ///
 /// The compiler does not check this string against the test it names. So
 /// `run_child_half` requires the child to say that it ran.
-const SHED_TEST: &str = "every_spawn_entrance_sheds_every_inherited_git_variable";
+const SHED_TEST: &str = "spawn_isolation::every_spawn_entrance_sheds_every_inherited_git_variable";
 
 /// The value every probe carries. The child spawns nothing, so the content does
 /// not matter. It is not empty, so the variable is present in the environment of

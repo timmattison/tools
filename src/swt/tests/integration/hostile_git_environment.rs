@@ -11,12 +11,10 @@
 //! Unix only: the check is an `sh` script.
 #![cfg(unix)]
 
-mod support;
-
 use std::fs;
 
+use crate::support::{swt_command, unique, write_swt_check, TestRepo};
 use gitscratch::testing::{DecoyRepository, TestRepo as DecoyFixture};
-use support::{swt_command, unique, write_swt_check, TestRepo};
 
 #[test]
 fn create_acts_on_its_own_repository_and_the_check_sees_no_aiming_variable() {

@@ -11,13 +11,11 @@
 //! overrides, which is precisely how the escape hatch is documented.
 #![cfg(unix)]
 
-mod support;
-
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Output, Stdio};
 
-use support::{
+use crate::support::{
     entry_names, exiting_check, git, recorded_calls, recording_function, run_swt, shell_command,
     swt_command, unique, write_swt_check, TestRepo, MAIN_BRANCH, SWT_CHECK, TRACKED_FILE,
     WORKTREE_SUFFIX,
@@ -351,7 +349,7 @@ fn a_parent_on_a_detached_head_is_refused_before_anything_exists() {
     let name = unique("detached");
 
     let output = run_swt(repo.path(), &["create", &name]);
-    let stderr = support::stderr(&output);
+    let stderr = crate::support::stderr(&output);
 
     assert_eq!(
         output.status.code(),

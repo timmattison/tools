@@ -14,14 +14,12 @@
 //! The fixture builds the expected path from its own layout rather than from
 //! `swt`'s answer, so these pin the location instead of echoing it back.
 
-mod support;
-
 use std::fs::{self, File};
 use std::panic;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use support::TestRepo;
+use crate::support::TestRepo;
 use swt::lock::with_parent_lock;
 
 /// Basename of the lock file inside the repository's shared git directory.

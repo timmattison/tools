@@ -7,18 +7,17 @@
 //! caller left to remove them. The hold is a guard for exactly that reason:
 //! unwinding past it is a teardown.
 //!
-//! **This lives in its own test binary on purpose.** The registry the hold
-//! writes to is process-global, and cargo runs one binary's tests in threads, so
-//! a second test taking a hold concurrently would take this one's worktree.
-//! These three serialize against each other explicitly; nothing else in the
-//! suite touches the registry from this process.
-
-mod support;
+//! **Each test here takes [`serial`] first.** The registry the hold writes to is
+//! process-global, and cargo runs one binary's tests in threads, so a second
+//! test taking a hold concurrently would take this one's worktree. These three
+//! serialize against each other explicitly. No other module of this test binary
+//! calls `swt::teardown`: the modules that test `swt create` start the real
+//! binary, and that binary has a registry of its own.
 
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use support::TestRepo;
+use crate::support::TestRepo;
 use swt::teardown::{hold_unverified_worktree, remove_unverified_worktree};
 
 /// The message the panicking fixture panics with, so the assertion that it

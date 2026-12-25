@@ -15,9 +15,7 @@ use std::process::Output;
 
 use regex::Regex;
 
-mod support;
-
-use support::run_swt_outside_a_repository;
+use crate::support::run_swt_outside_a_repository;
 
 /// Conventional shell exit status for a command line usage error.
 const USAGE_EXIT_STATUS: i32 = 2;
@@ -44,7 +42,7 @@ fn assert_usage_error(output: &Output, invocation: &str) {
         output.status.code(),
         Some(USAGE_EXIT_STATUS),
         "`{invocation}` should exit {USAGE_EXIT_STATUS}, stderr was: {}",
-        support::stderr(output)
+        crate::support::stderr(output)
     );
     assert!(
         !output.stderr.is_empty(),
@@ -58,12 +56,12 @@ fn assert_usage_error(output: &Output, invocation: &str) {
 #[test]
 fn version_reports_the_build_it_came_from() {
     let output = run_swt_outside_a_repository(&["--version"]);
-    let stdout = support::stdout(&output);
+    let stdout = crate::support::stdout(&output);
 
     assert!(
         output.status.success(),
         "swt --version failed: {}",
-        support::stderr(&output)
+        crate::support::stderr(&output)
     );
     let pattern = Regex::new(r"^swt \d+\.\d+\.\d+ \((.+, (clean|dirty)|dev, unknown)\)$")
         .expect("version pattern should compile");
@@ -79,7 +77,7 @@ fn bare_invocation_is_a_usage_error_naming_all_three_commands() {
     let output = run_swt_outside_a_repository(&[]);
 
     assert_usage_error(&output, "swt");
-    let stderr = support::stderr(&output);
+    let stderr = crate::support::stderr(&output);
     for command in COMMANDS {
         assert!(
             names_command(&stderr, command),

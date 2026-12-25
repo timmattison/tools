@@ -14,9 +14,7 @@
 //! rather than picking up an inherited `GIT_DIR` and operating on the real
 //! checkout while this test still passes.
 
-mod support;
-
-use support::{run_swt_outside_a_repository, OPTION_LOOKING_NAMES};
+use crate::support::{run_swt_outside_a_repository, OPTION_LOOKING_NAMES};
 
 /// A name that must never reach git: it traverses out of the worktree parent
 /// directory and would put the branch and the checkout somewhere unrelated.
@@ -41,7 +39,7 @@ fn refusal(name: &str) -> String {
 #[test]
 fn create_rejects_a_traversing_name_before_touching_git() {
     let output = run_swt_outside_a_repository(&["create", TRAVERSING_NAME]);
-    let stderr = support::stderr(&output);
+    let stderr = crate::support::stderr(&output);
 
     assert_eq!(
         output.status.code(),
@@ -62,7 +60,7 @@ fn create_rejects_a_traversing_name_before_touching_git() {
 fn create_rejects_names_that_git_refuses_in_a_branch_with_its_own_message() {
     for name in NAMES_GIT_REFUSES_IN_A_BRANCH {
         let output = run_swt_outside_a_repository(&["create", name]);
-        let stderr = support::stderr(&output);
+        let stderr = crate::support::stderr(&output);
 
         assert_eq!(
             output.status.code(),
@@ -84,7 +82,7 @@ fn create_rejects_names_that_git_refuses_in_a_branch_with_its_own_message() {
 fn create_rejects_option_looking_names_with_its_own_message() {
     for name in OPTION_LOOKING_NAMES {
         let output = run_swt_outside_a_repository(&["create", name]);
-        let stderr = support::stderr(&output);
+        let stderr = crate::support::stderr(&output);
 
         assert_eq!(
             output.status.code(),
@@ -105,7 +103,7 @@ fn create_rejects_option_looking_names_with_its_own_message() {
 fn subcommand_help_still_prints_usage() {
     for command in ["create", "merge"] {
         let output = run_swt_outside_a_repository(&[command, "--help"]);
-        let stdout = support::stdout(&output);
+        let stdout = crate::support::stdout(&output);
 
         assert_eq!(
             output.status.code(),
