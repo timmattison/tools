@@ -30,9 +30,8 @@
 //! [`childenv::shed_git_environment_from`] and never touches the process
 //! environment. Cargo runs the tests of one binary on parallel threads, so a
 //! test that set a real `GIT_*` variable would redirect the git children of
-//! every sibling thread while it did so. That is why this file may hold more
-//! than one `#[test]` where its sibling `tests/inherited-environment.rs`, which
-//! does mutate the environment, holds exactly one.
+//! every sibling thread while it did so. The module `inherited_environment` needs
+//! real variables, thus it runs its body in a child process.
 
 use std::ffi::OsStr;
 use std::process::Command;
@@ -232,7 +231,7 @@ fn sheds_a_git_variable_that_does_not_exist_yet() {
 /// `nwt` held this assertion over a private copy of the sweep, and the
 /// assertion moved here when the copy went. It measures what no other test
 /// here measures: the test above reads the same six names under the keep rule,
-/// and `tests/inherited-environment.rs` probes the configuration family rather
+/// and the module `inherited_environment` probes the configuration family rather
 /// than the location family. Without this one, a fixture rule that kept
 /// `GIT_DIR` would report clean.
 #[test]

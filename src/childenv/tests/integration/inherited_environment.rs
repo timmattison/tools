@@ -22,13 +22,14 @@
 //! of them is a name git has never defined, which is the point: no list can hold
 //! a variable nobody has heard of yet, and the prefix holds it for free.
 //!
-//! This file holds a SINGLE `#[test]` on purpose. It mutates the process-wide
-//! environment, and cargo runs the tests of one binary on parallel threads, so
-//! one test per binary is what guarantees no sibling thread races with it. Cargo
-//! gives every integration-test file a process of its own, which is exactly that
-//! guarantee.
+//! The probes must be in the real environment, because the sweep reads it. Cargo
+//! runs the tests of one binary on parallel threads, so the test does not set
+//! them in its own process. It runs its body in a child process that starts with
+//! them, through [`in_child_with`].
 
 use std::ffi::{OsStr, OsString};
+
+use crate::child::in_child_with;
 
 /// The value every probe is set to.
 ///
@@ -78,13 +79,20 @@ const MUST_SURVIVE: &[&str] = &["GITHUB_TOKEN", "GITALY_ADDRESS", "NOT_GIT_DIR"]
 
 #[test]
 fn sheds_every_inherited_git_variable_and_nothing_else() {
-    for (key, _) in UNLISTED_GIT_VARIABLES {
-        std::env::set_var(key, PROBE_VALUE);
-    }
-    for key in MUST_SURVIVE {
-        std::env::set_var(key, PROBE_VALUE);
-    }
+    let probes = UNLISTED_GIT_VARIABLES
+        .iter()
+        .map(|(key, _)| *key)
+        .chain(MUST_SURVIVE.iter().copied())
+        .map(|key| (key, PROBE_VALUE));
+    in_child_with(
+        "inherited_environment::sheds_every_inherited_git_variable_and_nothing_else",
+        probes,
+        assert_the_sweep_takes_the_prefix_and_nothing_else,
+    );
+}
 
+/// The body of the test, in a process that holds each probe.
+fn assert_the_sweep_takes_the_prefix_and_nothing_else() {
     let command = childenv::fixture_command("git");
 
     // `env_remove` records a removal as a `None` value against the key, so the

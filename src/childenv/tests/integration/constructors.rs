@@ -3,15 +3,11 @@
 //! Each test proves a constructor end to end. A grandchild process prints its
 //! environment, and the test reads what survived.
 //!
-//! No test here sets a variable in its own process. Cargo runs the tests of
-//! one binary on many threads, so a `set_var` would change what a sibling test
-//! sees. Each test starts the test binary again instead. The parent test sets
-//! the hostile variables on that child only. The child test finds the marker
-//! variable, starts `/usr/bin/env` through the constructor under test, and
-//! checks the lines that `env` prints.
+//! No test here sets a variable in its own process. Each test starts the test
+//! binary again with [`in_child_with`], which sets the hostile variables on that
+//! child only. The child starts `/usr/bin/env` through the constructor under
+//! test, and checks the lines that `env` prints.
 #![cfg(unix)]
-#![deny(unsafe_code)]
-#![warn(clippy::pedantic)]
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -22,8 +18,7 @@ use childenv::{
     USER_INTENT_GIT_ENVIRONMENT,
 };
 
-/// The variable that tells a test it runs as the child.
-const MARKER: &str = "CHILDENV_CONSTRUCTORS_CHILD";
+use crate::child::in_child_with;
 
 /// The program that prints the environment.
 const ENV_PROGRAM: &str = "/usr/bin/env";
@@ -52,58 +47,22 @@ const SHED_BY_COMMAND: &[&str] = &[
     "GIT_SOMETHING_GIT_INVENTS_LATER",
 ];
 
-/// Printed by a child that ran its body to the end, and required by the parent.
-///
-/// libtest exits zero when `--exact` matches no test. `hostile_test!` takes the
-/// name from the function, but it cannot see a module around that function, and
-/// the path of a test in a module is longer than its name. Only a child that
-/// reached the end of its body prints this line.
-const BODY_RAN: &str = "CHILDENV_CONSTRUCTORS_BODY_RAN";
-
-/// Run `body` in a child process that holds the hostile variables.
-///
-/// In the child, this function runs `body` and prints [`BODY_RAN`]. In the
-/// parent, it starts the test binary again with the hostile variables and
-/// asserts that the child passed and printed that line.
-fn in_hostile_child(test_name: &str, body: impl FnOnce()) {
-    if std::env::var_os(MARKER).is_some() {
-        body();
-        println!("{BODY_RAN}");
-        return;
-    }
-
-    let exe = std::env::current_exe().expect("the path of the test binary");
-    let mut child = childenv::fixture_command(exe);
-    child
-        .args(["--exact", test_name, "--nocapture"])
-        .env(MARKER, "1");
-    for (name, value) in HOSTILE {
-        child.env(name, value);
-    }
-    let output = child.output().expect("start the test binary again");
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-
-    assert!(
-        output.status.success(),
-        "the child test {test_name} failed:\n{stdout}\n{stderr}",
-    );
-    assert!(
-        stdout.contains(BODY_RAN),
-        "the child test {test_name} ran no body, because `--exact` matched no test:\n{stdout}\n{stderr}",
-    );
-}
-
 /// Define a test whose body runs in a child process that holds the hostile
 /// variables.
 ///
 /// One token names the function and the test that the child runs. A test at
 /// the top level of this file thus cannot start the body of a different test.
+/// The path of the test holds the name of this module, because each file of
+/// `tests/integration/` is a module of one binary.
 macro_rules! hostile_test {
     ($name:ident, $body:block) => {
         #[test]
         fn $name() {
-            in_hostile_child(stringify!($name), || $body);
+            in_child_with(
+                concat!("constructors::", stringify!($name)),
+                HOSTILE.iter().copied(),
+                || $body,
+            );
         }
     };
 }
